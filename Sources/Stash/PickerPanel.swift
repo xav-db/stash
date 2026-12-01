@@ -20,8 +20,6 @@ protocol PickerModel: AnyObject {
     var keepsOpenWhenInactive: Bool { get }
     func willShow()
     func didDismiss()
-    /// Called after Stash pasted into the target app (not after copy-only or a skipped paste).
-    func didPaste()
     /// Set by the panel controller; the model calls it to close the panel.
     var dismiss: (Dismissal) -> Void { get set }
     /// Set by the panel controller; the model calls it when ``keepsOpenWhenInactive`` turns
@@ -159,7 +157,6 @@ final class PickerPanelController: NSObject, NSWindowDelegate {
                 else { continue }
                 try? await Task.sleep(for: .milliseconds(30))
                 Paster.pressCommandV()
-                model.didPaste()
                 return
             }
             log.notice("Paste skipped: target app never became frontmost; value was copied only")

@@ -65,10 +65,15 @@ public struct OPItemField: Decodable, Hashable, Sendable {
     public let type: String
     public let purpose: String?
     public let label: String?
-    /// Plain-text value for non-secret fields. `nil` for secrets and for structured values
-    /// (e.g. addresses), which are read with `op read` instead.
+    /// Plain-text value of a non-secret field, used only for display; copying always goes
+    /// through `op` so 1Password's lock applies. Always `nil` for secrets: `op item get` JSON
+    /// includes concealed values and TOTP seeds, and they are dropped at decode time so they
+    /// never sit in memory.
     public let value: String?
     public let section: Section?
+    /// True when 1Password reported the field as present but empty. Kept for secrets in place
+    /// of their value, so empty secret fields can be hidden without retaining any content.
+    public let isKnownEmpty: Bool
 
     public init(
         id: String, type: String, purpose: String? = nil, label: String? = nil, value: String? = nil,
@@ -78,8 +83,10 @@ public struct OPItemField: Decodable, Hashable, Sendable {
         self.type = type
         self.purpose = purpose
         self.label = label
-        self.value = value
         self.section = section
+        let secret = Self.isSecret(type: type, purpose: purpose)
+        self.value = secret ? nil : value
+        self.isKnownEmpty = value == ""
     }
 
     enum CodingKeys: String, CodingKey { case id, type, purpose, label, value, section }
@@ -87,19 +94,28 @@ public struct OPItemField: Decodable, Hashable, Sendable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(String.self, forKey: .id)
-        type = try container.decodeIfPresent(String.self, forKey: .type) ?? "STRING"
+        // A missing type is unknown, which classifies as secret (fail closed).
+        type = try container.decodeIfPresent(String.self, forKey: .type) ?? ""
         purpose = try container.decodeIfPresent(String.self, forKey: .purpose)
         label = try container.decodeIfPresent(String.self, forKey: .label)
-        // Some field types (addresses, …) carry objects; one odd field must not make the whole
-        // item unreadable.
-        value = try? container.decodeIfPresent(String.self, forKey: .value)
         section = try? container.decodeIfPresent(Section.self, forKey: .section)
+        // Some field types (addresses, …) carry objects; one odd field must not make the whole
+        // item unreadable. Secret values are discarded immediately.
+        let decoded = try? container.decodeIfPresent(String.self, forKey: .value)
+        value = Self.isSecret(type: type, purpose: purpose) ? nil : decoded
+        isKnownEmpty = decoded == ""
     }
 
-    static let secretTypes: Set<String> = ["CONCEALED", "CREDIT_CARD_NUMBER", "SSHKEY", "OTP"]
+    /// Types whose values are ordinary, displayable text. Everything else, including notes,
+    /// unknown and future types, is treated as secret.
+    static let plainTypes: Set<String> = ["STRING", "EMAIL", "URL", "PHONE", "DATE", "MONTH_YEAR", "MENU", "ADDRESS"]
+
+    static func isSecret(type: String, purpose: String?) -> Bool {
+        !plainTypes.contains(type) || purpose == "PASSWORD" || purpose == "NOTES"
+    }
 
     /// Secrets are never displayed, always fetched on demand, and copied as concealed.
-    public var isSecret: Bool { Self.secretTypes.contains(type) || purpose == "PASSWORD" }
+    public var isSecret: Bool { Self.isSecret(type: type, purpose: purpose) }
 
     public var isOneTimePassword: Bool { type == "OTP" }
 
@@ -113,9 +129,9 @@ public struct OPItemField: Decodable, Hashable, Sendable {
         }
     }
 
-    /// Worth listing: secrets always (their value is unknown until read), other fields only
-    /// when they have a value.
-    public var isListable: Bool { isSecret || !(value ?? "").isEmpty }
+    /// Worth listing: anything not known to be empty. Secrets' values are unknown until read;
+    /// structured values (e.g. addresses) have no string value but are readable.
+    public var isListable: Bool { !isKnownEmpty }
 }
 
 struct OPItemDetails: Decodable, Sendable {
@@ -232,13 +248,11 @@ public struct OnePasswordClient: Sendable {
         return try JSONDecoder().decode(OPItemDetails.self, from: data).fields
     }
 
-    /// Reads one field. Non-secret values already in the field list are returned without
-    /// another call; secrets are read on their own by ID, so no other secret is revealed.
+    /// Reads one field by ID, so no other secret is revealed. Always goes through `op`, even
+    /// for values already shown, so a locked 1Password blocks copying.
     public func value(of field: OPItemField, in item: OPItem) async throws -> String {
         let value: String
-        if !field.isSecret, let known = field.value, !known.isEmpty {
-            value = known
-        } else if field.isOneTimePassword {
+        if field.isOneTimePassword {
             let reference = try Self.reference(to: field, in: item) + "?attribute=otp"
             let data = try await run(["read", "--no-newline", reference])
             value = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""

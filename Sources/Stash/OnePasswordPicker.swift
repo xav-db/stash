@@ -68,9 +68,11 @@ final class OnePasswordPickerModel: PickerModel {
     @ObservationIgnored private var fieldLoads: [String: Task<[OPItemField], any Error>] = [:]
     @ObservationIgnored private var lastRefresh: ContinuousClock.Instant?
     @ObservationIgnored private var lastSelectedID: String?
+    /// Background work (refresh completion, preloads) only starts new `op` calls while shown.
+    @ObservationIgnored private var isShown = false
     @ObservationIgnored private var recents = Preferences.onePasswordRecents
-    /// Set when a password was pasted for an item that also has a one-time code; the code is
-    /// copied once the paste has happened (see ``didPaste()``).
+    /// Set when a password for an item with a one-time code is being pasted; the code is
+    /// copied once the target app has actually read the password (see ``copyPendingCode()``).
     @ObservationIgnored private var pendingCode: (item: OPItem, field: OPItemField, changeCount: Int)?
 
     init(clipboard: ClipboardController) {
@@ -96,7 +98,7 @@ final class OnePasswordPickerModel: PickerModel {
     }
 
     func willShow() {
-        pendingCode = nil
+        isShown = true
         message = nil
         pane = .items
         query = ""
@@ -110,6 +112,7 @@ final class OnePasswordPickerModel: PickerModel {
     }
 
     func didDismiss() {
+        isShown = false
         // A secret that arrives after the user cancelled must not be copied or pasted.
         fetchTask?.cancel()
         fetchTask = nil
@@ -118,18 +121,21 @@ final class OnePasswordPickerModel: PickerModel {
         fieldsTask = nil
         fieldLoads.values.forEach { $0.cancel() }
         fieldLoads = [:]
-        // Drop half-loaded entries so a cancelled load is retried next time.
-        fieldsByItem = fieldsByItem.filter { !$0.value.isLoading }
+        // Keep only finished lists; half-loaded or failed entries are retried next time.
+        fieldsByItem = fieldsByItem.filter {
+            guard case .loaded = $0.value else { return false }
+            return true
+        }
     }
 
-    /// Copies the one-time code after a password paste, so the 2FA prompt that usually
-    /// follows is one ⌘V away. Skipped if anything else was copied in the meantime.
-    func didPaste() {
-        guard let pending = pendingCode, let client = makeClient() else { return }
+    /// Runs once the pasted password has been read by the target app: copies the item's
+    /// one-time code so the 2FA prompt that usually follows is one ⌘V away. Skipped if
+    /// anything else was copied in the meantime.
+    private func copyPendingCode() {
+        guard let pending = pendingCode, clipboard.changeCount == pending.changeCount, let client = makeClient()
+        else { return }
         pendingCode = nil
         Task {
-            // Let the target app finish handling the synthetic ⌘V before the clipboard changes.
-            try? await Task.sleep(for: .milliseconds(400))
             guard let code = try? await client.value(of: pending.field, in: pending.item),
                 clipboard.changeCount == pending.changeCount
             else { return }
@@ -151,15 +157,21 @@ final class OnePasswordPickerModel: PickerModel {
         Task {
             do {
                 let items = try await client.listItems()
+                let ids = Set(items.map(\.id))
                 state = .loaded(items)
                 lastRefresh = .now
-                fieldsByItem = [:]
-                recents.retain(Set(items.map(\.id)))
+                fieldsByItem = fieldsByItem.filter { ids.contains($0.key) }
+                recents.retain(ids)
                 Preferences.onePasswordRecents = recents
                 message = nil
             } catch {
-                let description = error.localizedDescription
-                if case .loaded = state { message = description } else { state = .failed(description) }
+                // Couldn't confirm access (e.g. 1Password locked and the prompt dismissed), so
+                // stop showing anything cached from before.
+                state = .failed(error.localizedDescription)
+                lastRefresh = nil
+                fieldsByItem = [:]
+                fieldLoads.values.forEach { $0.cancel() }
+                fieldLoads = [:]
             }
             refilter(keepingSelection: true)
             isRefreshing = false
@@ -170,12 +182,13 @@ final class OnePasswordPickerModel: PickerModel {
     /// Loads the selected item's fields once the selection has rested briefly, so arrowing
     /// through the list doesn't start a 1Password call per row.
     private func selectionMayHaveChanged() {
-        guard selected?.id != lastSelectedID || selected.map({ fieldsByItem[$0.id] == nil }) == true else { return }
-        lastSelectedID = selected?.id
-        pane = .items
-        fieldCursor.reset(count: selectedFields?.count ?? 0)
+        if selected?.id != lastSelectedID {
+            lastSelectedID = selected?.id
+            pane = .items
+            fieldCursor.reset(count: selectedFields?.count ?? 0)
+        }
+        guard isShown, let item = selected, fieldsByItem[item.id] == nil, fieldLoads[item.id] == nil else { return }
         fieldsTask?.cancel()
-        guard let item = selected, fieldsByItem[item.id] == nil else { return }
         fieldsTask = Task {
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled else { return }
@@ -191,15 +204,20 @@ final class OnePasswordPickerModel: PickerModel {
         fieldsByItem[item.id] = .loading
         let load = Task { try await client.fields(of: item) }
         fieldLoads[item.id] = load
-        defer { fieldLoads[item.id] = nil }
+        // Only the load that is still current may update shared state; a cancelled one that
+        // finishes late must not clobber a newer load for the same item.
+        let isCurrent = { [weak self] in self?.fieldLoads[item.id] == load }
+        defer { if isCurrent() { fieldLoads[item.id] = nil } }
         do {
             let fields = try await load.value
+            guard isCurrent() else { return fields }
             fieldsByItem[item.id] = .loaded(fields)
             // First load for this item, so there is no field selection to preserve.
             if item.id == selected?.id { fieldCursor.reset(count: selectedFields?.count ?? 0) }
             settled()
             return fields
         } catch {
+            guard isCurrent() else { throw error }
             // A cancelled load (panel closed) is simply retried next time.
             fieldsByItem[item.id] = error is CancellationError ? nil : .failed(error.localizedDescription)
             settled()
@@ -233,15 +251,18 @@ final class OnePasswordPickerModel: PickerModel {
                 fetching = nil
                 recents.use(item.id)
                 Preferences.onePasswordRecents = recents
-                if field.isSecret {
+                let code =
+                    paste && Preferences.copyCodeAfterPassword && field == OPQuickField.password.resolve(in: fields)
+                    ? OPQuickField.oneTimePassword.resolve(in: fields) : nil
+                if let code {
+                    clipboard.copySecret(value, clearAfter: Preferences.secretClearDelay) { [weak self] in
+                        self?.copyPendingCode()
+                    }
+                    pendingCode = (item, code, clipboard.changeCount)
+                } else if field.isSecret {
                     clipboard.copySecret(value, clearAfter: Preferences.secretClearDelay)
                 } else {
                     clipboard.copy(value)
-                }
-                if paste, Preferences.copyCodeAfterPassword, field == OPQuickField.password.resolve(in: fields),
-                    let code = OPQuickField.oneTimePassword.resolve(in: fields)
-                {
-                    pendingCode = (item, code, clipboard.changeCount)
                 }
                 dismiss(paste ? .paste : .copyOnly)
             } catch {
@@ -294,7 +315,7 @@ final class OnePasswordPickerModel: PickerModel {
             }
             let backToItems =
                 event.keyCode == KeyCode.escape || event.keyCode == KeyCode.leftArrow && modifiers.isEmpty
-                || isTab && modifiers == [.shift]
+                || isTab && modifiers.subtracting(.shift).isEmpty
             if backToItems {
                 pane = .items
                 return true

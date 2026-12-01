@@ -88,10 +88,15 @@ private func client(_ runner: FakeRunner) -> OnePasswordClient {
         await #expect(throws: DecodingError.self) { try await client(FakeRunner(stdout: "nope")).listItems() }
     }
 
-    @Test func usernameComesFromFieldListWithoutRevealing() async throws {
-        let runner = FakeRunner.item(loginJSON)
+    @Test func usernameIsResolvedFromFieldListAndReadThroughOp() async throws {
+        let runner = FakeRunner.item(loginJSON, value: "octocat")
         #expect(try await client(runner).value(of: .username, for: item) == "octocat")
-        #expect(runner.calls == [["item", "get", "item123", "--vault", "vault456", "--format=json"]])
+        #expect(
+            runner.calls == [
+                ["item", "get", "item123", "--vault", "vault456", "--format=json"],
+                ["read", "--no-newline", "op://vault456/item123/username"],
+            ])
+        #expect(!runner.calls.joined().contains("--reveal"))
     }
 
     @Test func passwordIsReadByResolvedFieldID() async throws {
@@ -106,7 +111,9 @@ private func client(_ runner: FakeRunner) -> OnePasswordClient {
         let password = FakeRunner.item(importedJSON, value: "secret")
         #expect(try await client(password).value(of: .password, for: item) == "secret")
         #expect(password.calls.last == ["read", "--no-newline", "op://vault456/item123/abc333"])
-        #expect(try await client(.item(importedJSON)).value(of: .username, for: item) == "me@example.com")
+        let username = FakeRunner.item(importedJSON, value: "me@example.com")
+        #expect(try await client(username).value(of: .username, for: item) == "me@example.com")
+        #expect(username.calls.last == ["read", "--no-newline", "op://vault456/item123/abc222"])
     }
 
     @Test func sectionedPasswordFieldIncludesSection() async throws {
@@ -198,7 +205,7 @@ private func client(_ runner: FakeRunner) -> OnePasswordClient {
     @Test func fieldsAreDecodedInOrderAndExposed() async throws {
         let fields = try await client(.item(loginJSON)).fields(of: item)
         #expect(fields.map(\.id) == ["username", "password", "notesPlain", "x7k2totp"])
-        #expect(fields.map(\.isSecret) == [false, true, false, true])
+        #expect(fields.map(\.isSecret) == [false, true, true, true])
     }
 
     @Test func structuredValuesDoNotBreakDecoding() async throws {
@@ -213,14 +220,40 @@ private func client(_ runner: FakeRunner) -> OnePasswordClient {
         #expect(fields.map(\.id) == ["addr", "key", "bare"])
         #expect(fields[0].value == nil)
         #expect(fields[1].section == .init(id: "s1", label: "Prod"))
-        #expect(fields[2].type == "STRING")
+        #expect(fields[2].type == "")
+        #expect(fields[2].isSecret)
     }
 
-    @Test func nonSecretKnownValueNeedsNoExtraCall() async throws {
-        let runner = FakeRunner.item("")
-        let field = OPItemField(id: "url", type: "URL", label: "website", value: "https://x.example")
-        #expect(try await client(runner).value(of: field, in: item) == "https://x.example")
-        #expect(runner.calls.isEmpty)
+    @Test func displayedValueIsStillReadThroughOpSoLockApplies() async throws {
+        let runner = FakeRunner.item("", value: "https://fresh.example")
+        let field = OPItemField(id: "url", type: "URL", label: "website", value: "https://cached.example")
+        #expect(try await client(runner).value(of: field, in: item) == "https://fresh.example")
+        #expect(runner.calls == [["read", "--no-newline", "op://vault456/item123/url"]])
+    }
+
+    @Test func realisticItemJSONNeverRetainsSecretValues() async throws {
+        // Shape of `op item get --format=json` (op 2.x): concealed values and TOTP seeds are
+        // present in the JSON even without --reveal.
+        let json = """
+            {"id":"item123","title":"GitHub","category":"LOGIN","vault":{"id":"vault456","name":"Work"},
+             "fields":[
+              {"id":"username","type":"STRING","purpose":"USERNAME","label":"username","value":"octocat",
+               "reference":"op://Work/GitHub/username"},
+              {"id":"password","type":"CONCEALED","purpose":"PASSWORD","label":"password","value":"hunter2",
+               "entropy":42.1,"password_details":{"strength":"FAIR"},"reference":"op://Work/GitHub/password"},
+              {"id":"notesPlain","type":"STRING","purpose":"NOTES","label":"notesPlain","value":"recovery: 1234"},
+              {"id":"TOTP_abc","section":{"id":"add more"},"type":"OTP","label":"one-time password",
+               "value":"otpauth://totp/x?secret=JBSWY3DPEHPK3PXP","totp":"123456"},
+              {"id":"pin","type":"CONCEALED","label":"PIN","value":""}
+             ]}
+            """
+        let fields = try await client(.item(json)).fields(of: item)
+        #expect(fields.filter(\.isSecret).allSatisfy { $0.value == nil })
+        #expect(fields.first?.value == "octocat")
+        #expect(fields.map(\.isListable) == [true, true, true, true, false])
+        let otp = FakeRunner.item(json, value: "987654\n")
+        #expect(try await client(otp).value(of: .oneTimePassword, for: item) == "987654")
+        #expect(otp.calls.last == ["read", "--no-newline", "op://vault456/item123/TOTP_abc?attribute=otp"])
     }
 
     @Test func nonSecretWithoutValueIsRead() async throws {
@@ -319,7 +352,10 @@ private func client(_ runner: FakeRunner) -> OnePasswordClient {
 @Suite struct OPItemFieldTests {
     static let secretCases: [(String, String?, Bool)] = [
         ("CONCEALED", nil, true), ("CREDIT_CARD_NUMBER", nil, true), ("SSHKEY", nil, true), ("OTP", nil, true),
-        ("STRING", "PASSWORD", true), ("STRING", nil, false), ("EMAIL", nil, false), ("URL", nil, false),
+        ("STRING", "PASSWORD", true), ("STRING", "NOTES", true), ("", nil, true), ("SOME_FUTURE_TYPE", nil, true),
+        ("STRING", nil, false), ("STRING", "USERNAME", false), ("EMAIL", nil, false), ("URL", nil, false),
+        ("PHONE", nil, false), ("DATE", nil, false), ("MONTH_YEAR", nil, false), ("MENU", nil, false),
+        ("ADDRESS", nil, false),
     ]
 
     @Test(arguments: secretCases)
@@ -340,8 +376,22 @@ private func client(_ runner: FakeRunner) -> OnePasswordClient {
     @Test func listableFields() {
         #expect(OPItemField(id: "s", type: "CONCEALED").isListable)
         #expect(OPItemField(id: "v", type: "STRING", value: "x").isListable)
+        #expect(OPItemField(id: "addr", type: "ADDRESS").isListable)  // structured, value unknown
         #expect(!OPItemField(id: "e", type: "STRING", value: "").isListable)
-        #expect(!OPItemField(id: "n", type: "STRING").isListable)
+        #expect(!OPItemField(id: "p", type: "CONCEALED", value: "").isListable)
+    }
+
+    @Test func secretValuesAreNeverStored() {
+        #expect(OPItemField(id: "p", type: "CONCEALED", value: "hunter2").value == nil)
+        #expect(OPItemField(id: "n", type: "STRING", purpose: "NOTES", value: "codes").value == nil)
+        #expect(OPItemField(id: "u", type: "STRING", value: "me").value == "me")
+    }
+
+    @Test func missingTypeDecodesAsSecretWithoutValue() throws {
+        let field = try JSONDecoder().decode(OPItemField.self, from: Data(#"{"id":"x","value":"v"}"#.utf8))
+        #expect(field.isSecret)
+        #expect(field.value == nil)
+        #expect(field.isListable)
     }
 }
 

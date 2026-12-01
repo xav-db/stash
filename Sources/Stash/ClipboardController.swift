@@ -19,6 +19,8 @@ final class ClipboardController {
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var secretClearTask: Task<Void, Never>?
     @ObservationIgnored private var pendingSecretChangeCount: Int?
+    /// Keeps a lazily provided secret alive while the pasteboard may still ask for it.
+    @ObservationIgnored private var secretProvider: SecretProvider?
     @ObservationIgnored private let log = Logger(subsystem: "app.stash.Stash", category: "clipboard")
 
     init() {
@@ -77,12 +79,23 @@ final class ClipboardController {
     /// The secret and its flags are written as one pasteboard item in a single call, so no
     /// reader can observe the value without its flags, and `.currentHostOnly` keeps it off
     /// Universal Clipboard (other devices would never see the auto-clear).
-    func copySecret(_ secret: String, clearAfter: Duration) {
+    ///
+    /// With `onFirstRead`, the text is handed over lazily: the pasteboard only promises it, and
+    /// the callback runs (on the main actor, shortly after) once an app has actually read it,
+    /// e.g. when the target app handles ⌘V. Used to copy a one-time code right after the
+    /// password has really been pasted, rather than guessing with a timer.
+    func copySecret(_ secret: String, clearAfter: Duration, onFirstRead: (@MainActor () -> Void)? = nil) {
         cancelSecretClear()
         let item = NSPasteboardItem()
         item.setString("", forType: .init(ClipboardPolicy.concealed))
         item.setString("", forType: .init(ClipboardPolicy.transient))
-        item.setString(secret, forType: .string)
+        if let onFirstRead {
+            let provider = SecretProvider(secret: secret, onFirstRead: onFirstRead)
+            item.setDataProvider(provider, forTypes: [.string])
+            secretProvider = provider
+        } else {
+            item.setString(secret, forType: .string)
+        }
         pasteboard.prepareForNewContents(with: .currentHostOnly)
         pasteboard.writeObjects([item])
 
@@ -107,6 +120,7 @@ final class ClipboardController {
         secretClearTask?.cancel()
         secretClearTask = nil
         pendingSecretChangeCount = nil
+        secretProvider = nil
     }
 
     // MARK: Store mutations
@@ -182,4 +196,30 @@ final class ClipboardController {
             return (file, [], "Pins file was unreadable; moved to \(backup.lastPathComponent).")
         }
     }
+}
+
+/// Supplies a secret to the pasteboard on demand and reports the first read.
+private final class SecretProvider: NSObject, NSPasteboardItemDataProvider {
+    private let secret: String
+    private var onFirstRead: (@MainActor () -> Void)?
+
+    init(secret: String, onFirstRead: @escaping @MainActor () -> Void) {
+        self.secret = secret
+        self.onFirstRead = onFirstRead
+    }
+
+    func pasteboard(
+        _ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType
+    ) {
+        item.setString(secret, forType: type)
+        guard let callback = onFirstRead else { return }
+        onFirstRead = nil
+        // Don't touch the pasteboard while it is mid-read; let the reader finish first.
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(150))
+            callback()
+        }
+    }
+
+    func pasteboardFinishedWithDataProvider(_ pasteboard: NSPasteboard) {}
 }
