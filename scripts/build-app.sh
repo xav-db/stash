@@ -24,9 +24,15 @@ cp Resources/Info.plist "$app/Contents/Info.plist"
 # Liquid Glass icon (Assets.car) plus a classic .icns fallback, from the Icon Composer document.
 partial="$(mktemp -d)"
 trap 'rm -rf "$partial"' EXIT
-xcrun actool Resources/Stash.icon --compile "$app/Contents/Resources" --platform macosx \
+# actool reports errors on stdout, so keep its output and show it if compilation fails.
+# (A stale `ibtoold` helper whose working directory was deleted causes "currentDirectoryPath
+# is unexpectedly nil"; `killall ibtoold` and rerun.)
+if ! xcrun actool Resources/Stash.icon --compile "$app/Contents/Resources" --platform macosx \
     --minimum-deployment-target 26.0 --app-icon Stash \
-    --output-partial-info-plist "$partial/partial.plist" >/dev/null
+    --output-partial-info-plist "$partial/partial.plist" >"$partial/actool.log" 2>&1; then
+    cat "$partial/actool.log" >&2
+    exit 1
+fi
 
 if [[ -n "${STASH_VERSION:-}" ]]; then
     /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $STASH_VERSION" "$app/Contents/Info.plist"
