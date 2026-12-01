@@ -18,6 +18,7 @@ final class ClipboardController {
     @ObservationIgnored private var lastChangeCount: Int
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var secretClearTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingSecretChangeCount: Int?
     @ObservationIgnored private let log = Logger(subsystem: "app.stash.Stash", category: "clipboard")
 
     init() {
@@ -69,27 +70,40 @@ final class ClipboardController {
     /// Writes a secret flagged as concealed and transient so neither Stash nor other
     /// well-behaved clipboard managers keep it, then clears it after `clearAfter` unless
     /// something else has been copied in the meantime.
+    ///
+    /// The secret and its flags are written as one pasteboard item in a single call, so no
+    /// reader can observe the value without its flags, and `.currentHostOnly` keeps it off
+    /// Universal Clipboard (other devices would never see the auto-clear).
     func copySecret(_ secret: String, clearAfter: Duration) {
         cancelSecretClear()
-        pasteboard.clearContents()
-        pasteboard.declareTypes(
-            [.string, .init("org.nspasteboard.ConcealedType"), .init("org.nspasteboard.TransientType")],
-            owner: nil)
-        pasteboard.setString(secret, forType: .string)
-        pasteboard.setString("", forType: .init("org.nspasteboard.ConcealedType"))
-        pasteboard.setString("", forType: .init("org.nspasteboard.TransientType"))
+        let item = NSPasteboardItem()
+        item.setString("", forType: .init(ClipboardPolicy.concealed))
+        item.setString("", forType: .init(ClipboardPolicy.transient))
+        item.setString(secret, forType: .string)
+        pasteboard.prepareForNewContents(with: .currentHostOnly)
+        pasteboard.writeObjects([item])
 
         let written = pasteboard.changeCount
+        pendingSecretChangeCount = written
         secretClearTask = Task { [weak self] in
             try? await Task.sleep(for: clearAfter)
-            guard !Task.isCancelled, let self, self.pasteboard.changeCount == written else { return }
-            self.pasteboard.clearContents()
+            guard !Task.isCancelled else { return }
+            self?.clearPendingSecret()
         }
+    }
+
+    /// Clears a secret Stash wrote if it is still on the clipboard. Called by the timer and
+    /// on quit, so quitting never leaves a password behind.
+    func clearPendingSecret() {
+        defer { pendingSecretChangeCount = nil }
+        guard let pendingSecretChangeCount, pasteboard.changeCount == pendingSecretChangeCount else { return }
+        pasteboard.clearContents()
     }
 
     private func cancelSecretClear() {
         secretClearTask?.cancel()
         secretClearTask = nil
+        pendingSecretChangeCount = nil
     }
 
     // MARK: Store mutations

@@ -7,7 +7,9 @@ import SwiftUI
 final class ClipboardPickerModel: PickerModel {
     enum Mode: Equatable {
         case browsing
-        case renaming(pinID: UUID, draft: String)
+        /// `createdPin` is true when renaming started on a history item, so cancelling
+        /// undoes the pin that was created for it.
+        case renaming(pinID: UUID, draft: String, createdPin: Bool)
     }
 
     var query = "" {
@@ -21,6 +23,7 @@ final class ClipboardPickerModel: PickerModel {
 
     @ObservationIgnored let clipboard: ClipboardController
     @ObservationIgnored var dismiss: (Dismissal) -> Void = { _ in }
+    @ObservationIgnored var settled: () -> Void = {}
 
     init(clipboard: ClipboardController) {
         self.clipboard = clipboard
@@ -56,13 +59,16 @@ final class ClipboardPickerModel: PickerModel {
     }
 
     func handleKey(_ event: NSEvent) -> Bool {
-        if case .renaming(let pinID, let draft) = mode {
+        if case .renaming(let pinID, let draft, let createdPin) = mode {
             switch event.keyCode {
             case _ where event.isReturn:
                 clipboard.rename(pin: pinID, to: draft)
                 endRenaming()
                 return true
             case KeyCode.escape:
+                if createdPin, let pin = clipboard.store.pins.first(where: { $0.id == pinID }) {
+                    clipboard.togglePin(.pin(pin))
+                }
                 endRenaming()
                 return true
             default:
@@ -92,15 +98,17 @@ final class ClipboardPickerModel: PickerModel {
             let offset = event.keyCode == KeyCode.upArrow ? -1 : 1
             clipboard.movePin(pin.id, by: offset)
             reload(keepingSelection: true)
-            cursor.move(by: offset)
+            if let row = entries.firstIndex(where: { $0.id == pin.id }) {
+                cursor.select(row)
+            }
         case (_, [.command], "p"):
             guard let entry = selected else { return true }
             clipboard.togglePin(entry)
             reload(keepingSelection: true)
         case (_, [.command], "r"):
             startRenaming()
-        case (_, [.command], let digit?) where Int(digit).map((1...9).contains) == true:
-            choose(row: Int(digit)! - 1, paste: paste)
+        case (let keyCode, [.command], _) where KeyCode.digitRow[keyCode] != nil:
+            choose(row: KeyCode.digitRow[keyCode]! - 1, paste: paste)
         default:
             return false
         }
@@ -109,20 +117,20 @@ final class ClipboardPickerModel: PickerModel {
 
     /// Renames the selected pin, pinning a history item first if needed.
     private func startRenaming() {
-        let pin: Pin? =
+        let target: (pin: Pin, created: Bool)? =
             switch selected {
-            case .pin(let pin): pin
+            case .pin(let pin): (pin, false)
             case .history(let item):
                 clipboard.togglePin(.history(item))
-                    ? clipboard.store.pins.first { $0.text == item.text } : nil
+                    ? clipboard.store.pins.first { $0.text == item.text }.map { ($0, true) } : nil
             case nil: nil
             }
-        guard let pin else { return }
+        guard let (pin, created) = target else { return }
         reload(keepingSelection: false)
         if let row = entries.firstIndex(where: { $0.id == pin.id }) {
             cursor.select(row)
         }
-        mode = .renaming(pinID: pin.id, draft: pin.label ?? "")
+        mode = .renaming(pinID: pin.id, draft: pin.label ?? "", createdPin: created)
     }
 
     private func endRenaming() {
@@ -209,11 +217,11 @@ struct ClipboardPickerView: View {
 
     private var labelDraft: Binding<String> {
         Binding {
-            guard case .renaming(_, let draft) = model.mode else { return "" }
+            guard case .renaming(_, let draft, _) = model.mode else { return "" }
             return draft
         } set: { draft in
-            guard case .renaming(let id, _) = model.mode else { return }
-            model.mode = .renaming(pinID: id, draft: draft)
+            guard case .renaming(let id, _, let created) = model.mode else { return }
+            model.mode = .renaming(pinID: id, draft: draft, createdPin: created)
         }
     }
 }

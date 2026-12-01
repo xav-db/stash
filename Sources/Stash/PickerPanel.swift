@@ -21,6 +21,9 @@ protocol PickerModel: AnyObject {
     func didDismiss()
     /// Set by the panel controller; the model calls it to close the panel.
     var dismiss: (Dismissal) -> Void { get set }
+    /// Set by the panel controller; the model calls it when ``keepsOpenWhenInactive`` turns
+    /// false, so a panel that lost focus while busy is either refocused or closed.
+    var settled: () -> Void { get set }
 }
 
 private final class PickerPanel: NSPanel {
@@ -65,16 +68,16 @@ final class PickerPanelController: NSObject, NSWindowDelegate {
         panel.contentView = hosting
 
         model.dismiss = { [weak self] in self?.dismiss($0) }
+        model.settled = { [weak self] in self?.settle() }
     }
 
-    func toggle() {
-        isVisible ? dismiss(.cancel) : show()
-    }
-
-    func show() {
+    /// Opens the panel. `returnTo` carries the original target app over when switching from
+    /// another picker (by then Stash itself is frontmost).
+    func show(returnTo: NSRunningApplication? = nil) {
         guard !isVisible else { return }
         let frontmost = NSWorkspace.shared.frontmostApplication
-        previousApp = frontmost?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? nil : frontmost
+        previousApp =
+            returnTo ?? (frontmost?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? nil : frontmost)
 
         model.willShow()
         position()
@@ -89,25 +92,31 @@ final class PickerPanelController: NSObject, NSWindowDelegate {
     /// Returns whether the event was consumed.
     private func handle(_ event: NSEvent) -> Bool {
         guard event.window === panel else { return false }
+        // Let input methods (Japanese, Chinese, …) finish composing before we act on ⏎/arrows.
+        if (panel.firstResponder as? NSTextView)?.hasMarkedText() == true { return false }
         if model.handleKey(event) { return true }
         guard event.keyCode == KeyCode.escape else { return false }
         dismiss(.cancel)
         return true
     }
 
+    /// Closes the panel without touching focus and returns the app it would have returned
+    /// to, so another picker can take over.
+    func handOff() -> NSRunningApplication? {
+        guard isVisible else { return nil }
+        let target = previousApp
+        close()
+        return target
+    }
+
     func dismiss(_ outcome: Dismissal) {
         guard isVisible else { return }
-        keyMonitor.map(NSEvent.removeMonitor)
-        keyMonitor = nil
-        panel.orderOut(nil)
-        model.didDismiss()
-
         let target = previousApp
-        previousApp = nil
+        close()
         guard let target else { return }
         target.activate()
 
-        guard case .paste = outcome else { return }
+        guard case .paste = outcome, Preferences.autoPaste else { return }
         guard Paster.isTrusted else {
             // Copy already happened; ask once per launch for the permission auto-paste needs.
             if !didRequestAccessibility {
@@ -116,11 +125,27 @@ final class PickerPanelController: NSObject, NSWindowDelegate {
             }
             return
         }
-        // Give the target app a moment to become key before the synthetic ⌘V arrives.
+        // Only paste once the target is really frontmost. Activation can be refused (e.g. the
+        // user switched apps during a 1Password unlock), and a secret must never be typed
+        // into whatever app happens to be in front instead; it simply stays copied.
         Task {
-            try? await Task.sleep(for: .milliseconds(120))
-            Paster.pressCommandV()
+            for _ in 0..<12 {
+                try? await Task.sleep(for: .milliseconds(50))
+                guard NSWorkspace.shared.frontmostApplication?.processIdentifier == target.processIdentifier
+                else { continue }
+                try? await Task.sleep(for: .milliseconds(30))
+                Paster.pressCommandV()
+                return
+            }
         }
+    }
+
+    private func close() {
+        keyMonitor.map(NSEvent.removeMonitor)
+        keyMonitor = nil
+        previousApp = nil
+        panel.orderOut(nil)
+        model.didDismiss()
     }
 
     func windowDidResignKey(_ notification: Notification) {
@@ -128,6 +153,18 @@ final class PickerPanelController: NSObject, NSWindowDelegate {
         // Focus already moved elsewhere (a click on another window); don't steal it back.
         previousApp = nil
         dismiss(.cancel)
+    }
+
+    /// The model finished background work. If focus left the panel meanwhile, take it back
+    /// when Stash is still the active app (an unlock prompt came and went), otherwise the
+    /// user moved on, so close.
+    private func settle() {
+        guard isVisible, !panel.isKeyWindow, !model.keepsOpenWhenInactive else { return }
+        guard NSApp.isActive else {
+            previousApp = nil
+            return dismiss(.cancel)
+        }
+        panel.makeKeyAndOrderFront(nil)
     }
 
     private func position() {
@@ -148,6 +185,8 @@ enum KeyCode {
     static let delete: UInt16 = 51
     static let upArrow: UInt16 = 126
     static let downArrow: UInt16 = 125
+    /// Digit row 1–9 (kVK_ANSI_1…9) by physical position, so ⌘1–9 works on any layout.
+    static let digitRow: [UInt16: Int] = [18: 1, 19: 2, 20: 3, 21: 4, 23: 5, 22: 6, 26: 7, 28: 8, 25: 9]
 }
 
 extension NSEvent {

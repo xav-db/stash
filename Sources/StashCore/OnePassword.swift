@@ -48,6 +48,27 @@ public struct OPItem: Decodable, Hashable, Identifiable, Sendable {
     }
 }
 
+/// A field from `op item get --format=json`.
+struct OPItemField: Decodable, Equatable, Sendable {
+    let id: String
+    let type: String
+    let purpose: String?
+    let label: String?
+    let value: String?
+}
+
+struct OPItemDetails: Decodable, Sendable {
+    let fields: [OPItemField]
+
+    enum CodingKeys: String, CodingKey { case fields }
+
+    init(from decoder: Decoder) throws {
+        // Items with no fields omit the key entirely.
+        fields =
+            try decoder.container(keyedBy: CodingKeys.self).decodeIfPresent([OPItemField].self, forKey: .fields) ?? []
+    }
+}
+
 /// Which secret to fetch from an item.
 public enum OPField: String, CaseIterable, Sendable {
     case password
@@ -96,7 +117,7 @@ public enum OnePasswordError: Error, Equatable, LocalizedError {
 ///
 /// Contract:
 /// - Secrets travel only over the subprocess's stdout pipe, never argv or disk.
-/// - Item references use opaque vault/item IDs, so titles with special characters are safe.
+/// - Item references use opaque vault/item/field IDs, so titles with special characters are safe.
 public struct OnePasswordClient: Sendable {
     public static let defaultCandidates = ["/opt/homebrew/bin/op", "/usr/local/bin/op"]
 
@@ -122,24 +143,60 @@ public struct OnePasswordClient: Sendable {
             .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
 
+    /// Fetches one field's value.
+    ///
+    /// Field IDs vary between items (imports, custom fields, non-Login categories), so the
+    /// item's field list is read first without `--reveal` and the field is chosen by the
+    /// `purpose` 1Password assigns (falling back to type and label). Usernames come straight
+    /// from that list; the password is then read on its own by field ID, so no other
+    /// concealed field is ever revealed.
     public func value(of field: OPField, for item: OPItem) async throws -> String {
-        let data = try await run(Self.arguments(for: field, item: item))
-        guard let raw = String(data: data, encoding: .utf8) else { throw OnePasswordError.emptyValue(field) }
-        // `read --no-newline` returns the exact value; `--otp` appends a newline.
-        let value = field == .oneTimePassword ? raw.trimmingCharacters(in: .whitespacesAndNewlines) : raw
+        let fields = try await self.fields(of: item)
+        let value: String
+        switch field {
+        case .username:
+            value = Self.usernameField(in: fields)?.value ?? ""
+        case .password:
+            guard let target = Self.passwordField(in: fields) else { throw OnePasswordError.emptyValue(field) }
+            guard Self.isSafeReferenceComponent(target.id) else {
+                throw OnePasswordError.commandFailed("Unsupported password field ID “\(target.id)”.")
+            }
+            let data = try await run(["read", "--no-newline", "op://\(item.vault.id)/\(item.id)/\(target.id)"])
+            value = String(data: data, encoding: .utf8) ?? ""
+        case .oneTimePassword:
+            guard fields.contains(where: { $0.type == "OTP" }) else { throw OnePasswordError.emptyValue(field) }
+            let data = try await run(["item", "get", item.id, "--vault", item.vault.id, "--otp"])
+            value = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        }
         guard !value.isEmpty else { throw OnePasswordError.emptyValue(field) }
         return value
     }
 
-    static func arguments(for field: OPField, item: OPItem) -> [String] {
-        switch field {
-        case .password:
-            ["read", "--no-newline", "op://\(item.vault.id)/\(item.id)/password"]
-        case .username:
-            ["read", "--no-newline", "op://\(item.vault.id)/\(item.id)/username"]
-        case .oneTimePassword:
-            ["item", "get", item.id, "--vault", item.vault.id, "--otp"]
-        }
+    /// Field metadata for `item`. Concealed values may or may not be present depending on the
+    /// `op` version; they are never read from here.
+    func fields(of item: OPItem) async throws -> [OPItemField] {
+        let data = try await run(["item", "get", item.id, "--vault", item.vault.id, "--format=json"])
+        return try JSONDecoder().decode(OPItemDetails.self, from: data).fields
+    }
+
+    static func usernameField(in fields: [OPItemField]) -> OPItemField? {
+        let labels: Set<String> = ["username", "user name", "user", "email", "e-mail", "login"]
+        return fields.first { $0.purpose == "USERNAME" }
+            ?? fields.first { $0.type != "CONCEALED" && labels.contains($0.label?.lowercased() ?? "") }
+            ?? fields.first { $0.type == "EMAIL" }
+    }
+
+    static func passwordField(in fields: [OPItemField]) -> OPItemField? {
+        fields.first { $0.purpose == "PASSWORD" }
+            ?? fields.first { $0.type == "CONCEALED" && $0.label?.lowercased() == "password" }
+            ?? fields.first { $0.type == "CONCEALED" }
+    }
+
+    /// Generated vault/item/field IDs are alphanumeric; anything else could change the
+    /// meaning of an `op://` reference, so it is refused.
+    static func isSafeReferenceComponent(_ component: String) -> Bool {
+        !component.isEmpty
+            && component.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }
     }
 
     private func run(_ arguments: [String]) async throws -> Data {

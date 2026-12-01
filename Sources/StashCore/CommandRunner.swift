@@ -28,8 +28,13 @@ public protocol CommandRunning: Sendable {
 ///
 /// Contract:
 /// - stdin is `/dev/null`, so a subprocess can never block waiting for terminal input.
-/// - stdout and stderr are drained concurrently, so large outputs cannot deadlock the pipe.
-/// - A process still running after `timeout` is terminated and ``CommandError/timedOut`` is thrown.
+/// - stdout and stderr are read asynchronously, so large outputs cannot deadlock the pipes.
+/// - The call completes when the process exits. Output still in flight gets a short grace
+///   period, so a lingering grandchild holding the pipes open cannot block the caller.
+/// - A process still running after `timeout` gets SIGTERM, then SIGKILL after a 2 s grace
+///   period, and ``CommandError/timedOut`` is thrown.
+/// - Cancelling the calling task stops the process the same way and throws
+///   `CancellationError`, so an abandoned 1Password request does not keep running.
 public struct ProcessRunner: CommandRunning {
     public let timeout: Duration
 
@@ -38,63 +43,100 @@ public struct ProcessRunner: CommandRunning {
     }
 
     public func run(_ executable: URL, arguments: [String]) async throws -> CommandOutput {
+        try Task.checkCancellation()
         let process = Process()
         process.executableURL = executable
         process.arguments = arguments
         process.standardInput = FileHandle.nullDevice
-        let stdout = Pipe()
-        let stderr = Pipe()
-        process.standardOutput = stdout
-        process.standardError = stderr
+        let stdout = PipeCollector()
+        let stderr = PipeCollector()
+        process.standardOutput = stdout.pipe
+        process.standardError = stderr.pipe
 
-        let timeout = timeout
-        return try await withCheckedThrowingContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
+        let timedOut = LockedFlag()
+
+        let output = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<CommandOutput, any Error>) in
+                process.terminationHandler = { process in
+                    let grace = DispatchTime.now() + 0.5
+                    let out = stdout.finish(waitingUntil: grace)
+                    let err = stderr.finish(waitingUntil: grace)
+                    if timedOut.isSet {
+                        continuation.resume(throwing: CommandError.timedOut)
+                    } else {
+                        continuation.resume(
+                            returning: CommandOutput(status: process.terminationStatus, stdout: out, stderr: err))
+                    }
+                }
                 do {
                     try process.run()
                 } catch {
+                    stdout.close()
+                    stderr.close()
                     continuation.resume(throwing: error)
                     return
                 }
-
-                let timedOut = LockedFlag()
-                let killer = DispatchWorkItem {
+                let (seconds, attoseconds) = timeout.components
+                DispatchQueue.global().asyncAfter(deadline: .now() + Double(seconds) + Double(attoseconds) / 1e18) {
+                    // A no-op once the process has exited.
                     guard process.isRunning else { return }
                     timedOut.set()
-                    process.terminate()
-                }
-                let (seconds, attoseconds) = timeout.components
-                let delay = Double(seconds) + Double(attoseconds) / 1e18
-                DispatchQueue.global().asyncAfter(deadline: .now() + delay, execute: killer)
-
-                let outBox = DataBox()
-                let group = DispatchGroup()
-                group.enter()
-                DispatchQueue.global(qos: .userInitiated).async {
-                    outBox.data = stdout.fileHandleForReading.readDataToEndOfFile()
-                    group.leave()
-                }
-                let errData = stderr.fileHandleForReading.readDataToEndOfFile()
-                group.wait()
-                process.waitUntilExit()
-                killer.cancel()
-
-                if timedOut.isSet {
-                    continuation.resume(throwing: CommandError.timedOut)
-                } else {
-                    continuation.resume(
-                        returning: CommandOutput(
-                            status: process.terminationStatus, stdout: outBox.data, stderr: errData))
+                    Self.stop(process)
                 }
             }
+        } onCancel: {
+            Self.stop(process)
+        }
+        try Task.checkCancellation()
+        return output
+    }
+
+    /// SIGTERM now, SIGKILL if the process is still alive after a grace period.
+    private static func stop(_ process: Process) {
+        guard process.isRunning else { return }
+        process.terminate()
+        let pid = process.processIdentifier
+        DispatchQueue.global().asyncAfter(deadline: .now() + 2) {
+            guard process.isRunning else { return }
+            kill(pid, SIGKILL)
         }
     }
 }
 
-/// Written by exactly one reader thread and read only after `DispatchGroup.wait()`,
-/// which provides the happens-before edge.
-private final class DataBox: @unchecked Sendable {
-    var data = Data()
+/// Accumulates one pipe's output from `readabilityHandler` callbacks.
+private final class PipeCollector: @unchecked Sendable {
+    let pipe = Pipe()
+    private let lock = NSLock()
+    private var data = Data()
+    /// Counting semaphore starting at 0: signalled once at EOF. Waiting with a deadline and a
+    /// late signal both leave its value >= 0, which is safe to deallocate.
+    private let eof = DispatchSemaphore(value: 0)
+
+    init() {
+        pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let chunk = handle.availableData
+            guard let self else { return }
+            guard !chunk.isEmpty else {
+                handle.readabilityHandler = nil
+                self.eof.signal()
+                return
+            }
+            self.lock.withLock { self.data.append(chunk) }
+        }
+    }
+
+    /// Waits for EOF until `deadline`, stops reading, and returns everything received.
+    func finish(waitingUntil deadline: DispatchTime) -> Data {
+        _ = eof.wait(timeout: deadline)
+        pipe.fileHandleForReading.readabilityHandler = nil
+        return lock.withLock { data }
+    }
+
+    func close() {
+        pipe.fileHandleForReading.readabilityHandler = nil
+        try? pipe.fileHandleForReading.close()
+        try? pipe.fileHandleForWriting.close()
+    }
 }
 
 private final class LockedFlag: @unchecked Sendable {

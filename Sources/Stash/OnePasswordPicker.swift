@@ -26,6 +26,7 @@ final class OnePasswordPickerModel: PickerModel {
 
     @ObservationIgnored let clipboard: ClipboardController
     @ObservationIgnored var dismiss: (Dismissal) -> Void = { _ in }
+    @ObservationIgnored var settled: () -> Void = {}
     @ObservationIgnored private var fetchTask: Task<Void, Never>?
 
     init(clipboard: ClipboardController) {
@@ -61,7 +62,6 @@ final class OnePasswordPickerModel: PickerModel {
         }
         isRefreshing = true
         Task {
-            defer { isRefreshing = false }
             do {
                 state = .loaded(try await client.listItems())
                 message = nil
@@ -70,6 +70,8 @@ final class OnePasswordPickerModel: PickerModel {
                 if case .loaded = state { message = description } else { state = .failed(description) }
             }
             refilter(keepingSelection: true)
+            isRefreshing = false
+            settled()
         }
     }
 
@@ -96,6 +98,7 @@ final class OnePasswordPickerModel: PickerModel {
                 guard !Task.isCancelled else { return }
                 fetching = nil
                 message = error.localizedDescription
+                settled()
             }
         }
     }
@@ -129,11 +132,18 @@ final class OnePasswordPickerModel: PickerModel {
         return true
     }
 
+    /// Re-applies the query. With `keepingSelection`, the selection follows the same item
+    /// (by ID) when a background refresh reorders or changes the list.
     private func refilter(keepingSelection: Bool = false) {
+        let keptID = selected?.id
         let query = SearchQuery(query)
         filtered =
             if case .loaded(let items) = state { items.filter { $0.matches(query) } } else { [] }
-        keepingSelection ? cursor.resize(count: filtered.count) : cursor.reset(count: filtered.count)
+        guard keepingSelection else { return cursor.reset(count: filtered.count) }
+        cursor.resize(count: filtered.count)
+        if let row = filtered.firstIndex(where: { $0.id == keptID }) {
+            cursor.select(row)
+        }
     }
 
     private func makeClient() -> OnePasswordClient? {

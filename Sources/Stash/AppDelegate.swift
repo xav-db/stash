@@ -40,16 +40,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         hotkeys.start()
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        clipboard.clearPendingSecret()
+    }
+
     // MARK: Actions
 
     @objc private func showClipboard() {
-        onePasswordPanel.dismiss(.cancel)
-        clipboardPanel.toggle()
+        guard !clipboardPanel.isVisible else { return clipboardPanel.dismiss(.cancel) }
+        clipboardPanel.show(returnTo: onePasswordPanel.handOff())
     }
 
     @objc private func showOnePassword() {
-        clipboardPanel.dismiss(.cancel)
-        onePasswordPanel.toggle()
+        guard !onePasswordPanel.isVisible else { return onePasswordPanel.dismiss(.cancel) }
+        onePasswordPanel.show(returnTo: clipboardPanel.handOff())
     }
 
     @objc private func pinClipboard() {

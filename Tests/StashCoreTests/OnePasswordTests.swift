@@ -3,15 +3,19 @@ import Testing
 
 @testable import StashCore
 
-/// Records invocations and replays a canned result.
+/// Records invocations and answers each one with `respond`.
 private final class FakeRunner: CommandRunning, @unchecked Sendable {
-    let result: Result<CommandOutput, any Error>
+    let respond: @Sendable ([String]) throws -> CommandOutput
     private let lock = NSLock()
     private var _calls: [[String]] = []
     var calls: [[String]] { lock.withLock { _calls } }
 
-    init(_ result: Result<CommandOutput, any Error>) {
-        self.result = result
+    init(_ respond: @escaping @Sendable ([String]) throws -> CommandOutput) {
+        self.respond = respond
+    }
+
+    convenience init(_ result: Result<CommandOutput, any Error>) {
+        self.init { _ in try result.get() }
     }
 
     convenience init(status: Int32 = 0, stdout: String = "", stderr: String = "") {
@@ -20,9 +24,36 @@ private final class FakeRunner: CommandRunning, @unchecked Sendable {
 
     func run(_ executable: URL, arguments: [String]) async throws -> CommandOutput {
         lock.withLock { _calls.append(arguments) }
-        return try result.get()
+        return try respond(arguments)
+    }
+
+    /// Serves `itemJSON` for `op item get … --format=json` and `value` for everything else.
+    static func item(_ itemJSON: String, value: String = "") -> FakeRunner {
+        FakeRunner { arguments in
+            let body = arguments.contains("--format=json") ? itemJSON : value
+            return CommandOutput(status: 0, stdout: Data(body.utf8), stderr: Data())
+        }
     }
 }
+
+/// A typical Login item as `op item get --format=json` prints it (concealed values omitted).
+private let loginJSON = """
+    {"id":"item123","title":"GitHub","category":"LOGIN","fields":[
+      {"id":"username","type":"STRING","purpose":"USERNAME","label":"username","value":"octocat"},
+      {"id":"password","type":"CONCEALED","purpose":"PASSWORD","label":"password"},
+      {"id":"notesPlain","type":"STRING","purpose":"NOTES","label":"notesPlain"},
+      {"id":"x7k2totp","type":"OTP","label":"one-time password"}
+    ]}
+    """
+
+/// An imported item whose fields have generated IDs and no `purpose`.
+private let importedJSON = """
+    {"id":"item123","fields":[
+      {"id":"abc111","type":"CONCEALED","label":"PIN"},
+      {"id":"abc222","type":"EMAIL","label":"Work address","value":"me@example.com"},
+      {"id":"abc333","type":"CONCEALED","label":"Password"}
+    ]}
+    """
 
 private let item = OPItem(
     id: "item123", title: "GitHub", category: "LOGIN",
@@ -57,37 +88,104 @@ private func client(_ runner: FakeRunner) -> OnePasswordClient {
         await #expect(throws: DecodingError.self) { try await client(FakeRunner(stdout: "nope")).listItems() }
     }
 
-    @Test(arguments: [
-        (OPField.password, ["read", "--no-newline", "op://vault456/item123/password"]),
-        (OPField.username, ["read", "--no-newline", "op://vault456/item123/username"]),
-        (OPField.oneTimePassword, ["item", "get", "item123", "--vault", "vault456", "--otp"]),
-    ])
-    func fieldArgumentsUseOpaqueIDs(field: OPField, expected: [String]) async throws {
-        let runner = FakeRunner(stdout: "value")
-        _ = try await client(runner).value(of: field, for: item)
-        #expect(runner.calls == [expected])
+    @Test func usernameComesFromFieldListWithoutRevealing() async throws {
+        let runner = FakeRunner.item(loginJSON)
+        #expect(try await client(runner).value(of: .username, for: item) == "octocat")
+        #expect(runner.calls == [["item", "get", "item123", "--vault", "vault456", "--format=json"]])
     }
 
-    @Test func passwordIsReturnedVerbatimIncludingWhitespace() async throws {
-        let value = try await client(FakeRunner(stdout: " p@ss word \n")).value(of: .password, for: item)
-        #expect(value == " p@ss word \n")
+    @Test func passwordIsReadByResolvedFieldID() async throws {
+        let runner = FakeRunner.item(loginJSON, value: " p@ss word \n")
+        // Returned verbatim, including whitespace.
+        #expect(try await client(runner).value(of: .password, for: item) == " p@ss word \n")
+        #expect(runner.calls.last == ["read", "--no-newline", "op://vault456/item123/password"])
+        #expect(!runner.calls.joined().contains("--reveal"))
     }
 
-    @Test func oneTimePasswordIsTrimmed() async throws {
-        let value = try await client(FakeRunner(stdout: "123456\n")).value(of: .oneTimePassword, for: item)
-        #expect(value == "123456")
+    @Test func importedItemFallsBackToLabelAndType() async throws {
+        let password = FakeRunner.item(importedJSON, value: "secret")
+        #expect(try await client(password).value(of: .password, for: item) == "secret")
+        #expect(password.calls.last == ["read", "--no-newline", "op://vault456/item123/abc333"])
+        #expect(try await client(.item(importedJSON)).value(of: .username, for: item) == "me@example.com")
+    }
+
+    @Test func passwordFallsBackToFirstConcealedField() async throws {
+        let json = #"{"fields":[{"id":"cred","type":"CONCEALED","label":"credential"}]}"#
+        let runner = FakeRunner.item(json, value: "token")
+        #expect(try await client(runner).value(of: .password, for: item) == "token")
+        #expect(runner.calls.last == ["read", "--no-newline", "op://vault456/item123/cred"])
+    }
+
+    @Test func oneTimePasswordUsesOTPFlagAndIsTrimmed() async throws {
+        let runner = FakeRunner.item(loginJSON, value: "123456\n")
+        #expect(try await client(runner).value(of: .oneTimePassword, for: item) == "123456")
+        #expect(runner.calls.last == ["item", "get", "item123", "--vault", "vault456", "--otp"])
+    }
+
+    @Test(arguments: OPField.allCases)
+    func missingFieldThrowsFriendlyErrorWithoutReadingSecrets(field: OPField) async {
+        let runner = FakeRunner.item(#"{"id":"note"}"#)
+        await #expect(throws: OnePasswordError.emptyValue(field)) {
+            try await client(runner).value(of: field, for: item)
+        }
+        #expect(runner.calls.count == 1)
     }
 
     @Test(arguments: OPField.allCases)
     func emptyValueThrows(field: OPField) async {
-        let empty = field == .oneTimePassword ? "\n" : ""
+        let json =
+            #"{"fields":[{"id":"u","type":"STRING","purpose":"USERNAME","value":""},"#
+            + #"{"id":"p","type":"CONCEALED","purpose":"PASSWORD"},{"id":"o","type":"OTP"}]}"#
         await #expect(throws: OnePasswordError.emptyValue(field)) {
-            try await client(FakeRunner(stdout: empty)).value(of: field, for: item)
+            // Passwords are returned verbatim, so only a truly empty read counts as empty.
+            try await client(.item(json, value: field == .oneTimePassword ? "\n" : "")).value(of: field, for: item)
         }
     }
 
+    @Test func unsafeFieldIDIsRefused() async {
+        let json = #"{"fields":[{"id":"a/b?attribute=otp","type":"CONCEALED","purpose":"PASSWORD"}]}"#
+        let runner = FakeRunner.item(json, value: "x")
+        await #expect(throws: OnePasswordError.self) { try await client(runner).value(of: .password, for: item) }
+        #expect(runner.calls.count == 1)
+    }
+
+    @Test func malformedItemJSONThrows() async {
+        await #expect(throws: DecodingError.self) {
+            try await client(.item("nope")).value(of: .username, for: item)
+        }
+    }
+
+    @Test func fieldSelectionPrefersPurpose() {
+        let fields = [
+            OPItemField(id: "e", type: "EMAIL", purpose: nil, label: "email", value: "a@b.c"),
+            OPItemField(id: "u", type: "STRING", purpose: "USERNAME", label: "login", value: "me"),
+            OPItemField(id: "c", type: "CONCEALED", purpose: nil, label: "PIN", value: nil),
+            OPItemField(id: "p", type: "CONCEALED", purpose: "PASSWORD", label: "pw", value: nil),
+        ]
+        #expect(OnePasswordClient.usernameField(in: fields)?.id == "u")
+        #expect(OnePasswordClient.passwordField(in: fields)?.id == "p")
+        #expect(OnePasswordClient.usernameField(in: []) == nil)
+        #expect(OnePasswordClient.passwordField(in: []) == nil)
+    }
+
+    @Test func concealedFieldIsNeverUsedAsUsername() {
+        let fields = [OPItemField(id: "x", type: "CONCEALED", purpose: nil, label: "username", value: "secret")]
+        #expect(OnePasswordClient.usernameField(in: fields) == nil)
+    }
+
+    @Test(arguments: [
+        ("password", true), ("abc_12-Z", true), ("", false), ("a/b", false), ("a b", false),
+        ("a?x", false), ("é", false),
+    ])
+    func referenceComponentValidation(component: String, safe: Bool) {
+        #expect(OnePasswordClient.isSafeReferenceComponent(component) == safe)
+    }
+
     @Test func invalidUTF8Throws() async {
-        let runner = FakeRunner(.success(CommandOutput(status: 0, stdout: Data([0xFF, 0xFE]), stderr: Data())))
+        let runner = FakeRunner { arguments in
+            let body = arguments.contains("--format=json") ? Data(loginJSON.utf8) : Data([0xFF, 0xFE])
+            return CommandOutput(status: 0, stdout: body, stderr: Data())
+        }
         await #expect(throws: OnePasswordError.emptyValue(.password)) {
             try await client(runner).value(of: .password, for: item)
         }
@@ -172,6 +270,32 @@ private func client(_ runner: FakeRunner) -> OnePasswordClient {
         await #expect(throws: CommandError.timedOut) {
             try await ProcessRunner(timeout: .milliseconds(200)).run(URL(filePath: "/bin/sleep"), arguments: ["5"])
         }
+    }
+
+    @Test func timeoutEscalatesToSIGKILL() async {
+        let start = ContinuousClock.now
+        await #expect(throws: CommandError.timedOut) {
+            try await ProcessRunner(timeout: .milliseconds(200))
+                .run(URL(filePath: "/bin/sh"), arguments: ["-c", "trap '' TERM; sleep 30 & wait; sleep 30"])
+        }
+        #expect(ContinuousClock.now - start < .seconds(10))
+    }
+
+    @Test func cancellationTerminatesProcess() async {
+        let start = ContinuousClock.now
+        let task = Task { try await runner.run(URL(filePath: "/bin/sleep"), arguments: ["30"]) }
+        try? await Task.sleep(for: .milliseconds(200))
+        task.cancel()
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(ContinuousClock.now - start < .seconds(10))
+    }
+
+    @Test func alreadyCancelledTaskNeverLaunches() async {
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await runner.run(URL(filePath: "/usr/bin/touch"), arguments: ["/nonexistent-dir/x"])
+        }
+        await #expect(throws: CancellationError.self) { try await task.value }
     }
 
     @Test func launchFailureThrows() async {
