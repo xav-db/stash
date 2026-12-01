@@ -86,6 +86,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     @objc private func grantAccessibility() {
         Paster.requestTrust()
+        Paster.openAccessibilitySettings()
     }
 
     @objc private func showSettings() {

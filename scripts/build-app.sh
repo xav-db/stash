@@ -11,9 +11,18 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin/Stash" "$app/Contents/MacOS/Stash"
 cp Resources/Info.plist "$app/Contents/Info.plist"
-# Ad-hoc signature. macOS ties Accessibility permission to it, so after rebuilding you may
-# need to toggle Stash off/on in System Settings › Privacy & Security › Accessibility.
-codesign --force --sign - "$app"
+# macOS ties the Accessibility permission (needed for auto-paste) to the code signature.
+# A real certificate keeps it valid across rebuilds; an ad-hoc signature changes on every
+# build and silently revokes it. Override with STASH_SIGN_IDENTITY (a name or SHA-1).
+identity="${STASH_SIGN_IDENTITY:-$(security find-identity -v -p codesigning \
+    | grep -v REVOKED | grep -E '"(Developer ID Application|Apple Development):' | head -1 | awk '{print $2}')}"
+if [[ -n "$identity" ]]; then
+    codesign --force --sign "$identity" "$app"
+else
+    echo "warning: no signing certificate found; using ad-hoc signing." >&2
+    echo "         Auto-paste permission must be re-granted after every rebuild." >&2
+    codesign --force --sign - "$app"
+fi
 codesign --verify --strict "$app"
 echo "Built $app"
 

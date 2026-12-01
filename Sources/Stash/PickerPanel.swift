@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import os
 
 /// How a picker was closed.
 enum Dismissal {
@@ -40,6 +41,7 @@ final class PickerPanelController: NSObject, NSWindowDelegate {
     private var keyMonitor: Any?
     private var previousApp: NSRunningApplication?
     private var didRequestAccessibility = false
+    private let log = Logger(subsystem: "app.stash.Stash", category: "paste")
     /// Set when the user activates another app while the panel is open (unlock prompts from
     /// 1Password or system authentication agents don't count).
     private var switchedAway = false
@@ -129,11 +131,15 @@ final class PickerPanelController: NSObject, NSWindowDelegate {
         guard isVisible else { return }
         let target = previousApp
         close()
-        guard let target else { return }
+        guard let target else {
+            if case .paste = outcome { log.notice("Paste skipped: no previous app to paste into") }
+            return
+        }
         target.activate()
 
         guard case .paste = outcome, Preferences.autoPaste else { return }
         guard Paster.isTrusted else {
+            log.notice("Paste skipped: Accessibility permission missing; value was copied only")
             // Copy already happened; ask once per launch for the permission auto-paste needs.
             if !didRequestAccessibility {
                 didRequestAccessibility = true
@@ -153,6 +159,7 @@ final class PickerPanelController: NSObject, NSWindowDelegate {
                 Paster.pressCommandV()
                 return
             }
+            log.notice("Paste skipped: target app never became frontmost; value was copied only")
         }
     }
 

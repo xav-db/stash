@@ -14,6 +14,14 @@ enum Paster {
         _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
     }
 
+    /// Opens System Settings › Privacy & Security › Accessibility. Unlike `requestTrust`, this
+    /// also helps when a stale entry exists (macOS then shows no prompt at all).
+    static func openAccessibilitySettings() {
+        guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+        else { return }
+        NSWorkspace.shared.open(url)
+    }
+
     static func pressCommandV() {
         let source = CGEventSource(stateID: .combinedSessionState)
         let vKey = keyCodeTypingV()

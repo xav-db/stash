@@ -26,7 +26,10 @@ struct SettingsView: View {
                 if autoPaste && !Paster.isTrusted {
                     HStack {
                         Text("Needs Accessibility permission.").foregroundStyle(.secondary)
-                        Button("Grant…") { Paster.requestTrust() }
+                        Button("Open Settings…") {
+                            Paster.requestTrust()
+                            Paster.openAccessibilitySettings()
+                        }
                     }
                 }
                 Stepper(
