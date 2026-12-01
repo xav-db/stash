@@ -3,7 +3,7 @@ import StashCore
 import SwiftUI
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
     private let clipboard = ClipboardController()
     private let hotkeys = HotkeyCenter()
     private lazy var clipboardModel = ClipboardPickerModel(clipboard: clipboard)
@@ -88,11 +88,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             window.title = "Stash Settings"
             window.styleMask = [.titled, .closable]
             window.isReleasedWhenClosed = false
+            window.delegate = self
             window.center()
             settingsWindow = window
         }
         NSApp.activate()
         settingsWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    /// Shortcut recording is scoped to a focused Settings window; otherwise every global
+    /// hotkey would stay unregistered and keystrokes elsewhere would be captured.
+    func windowDidResignKey(_ notification: Notification) {
+        hotkeys.cancelRecording()
     }
 
     // MARK: Menus

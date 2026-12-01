@@ -66,9 +66,12 @@ final class HotkeyCenter {
     }
 
     func set(_ shortcut: Shortcut?, for action: HotkeyAction) {
-        let binding = shortcut.map(Binding.shortcut) ?? .disabled
-        UserDefaults.standard.set(try? JSONEncoder().encode(binding), forKey: Self.defaultsKey(action))
+        saveBinding(shortcut.map(Binding.shortcut) ?? .disabled, for: action)
         registerAll()
+    }
+
+    private func saveBinding(_ binding: Binding, for action: HotkeyAction) {
+        UserDefaults.standard.set(try? JSONEncoder().encode(binding), forKey: Self.defaultsKey(action))
     }
 
     func reset(_ action: HotkeyAction) {
@@ -151,10 +154,14 @@ final class HotkeyCenter {
                 let shortcut = Shortcut(
                     keyCode: UInt32(event.keyCode), modifiers: modifiers, key: Self.keyName(for: event))
             else {
-                NSSound.beep()  // needs ⌘, ⌥ or ⌃; keep listening
+                NSSound.beep()  // needs ⌘ or ⌃ and can't be ⌘X/C/V/A/Z; keep listening
                 return true
             }
             endRecording()
+            // One shortcut, one action: take it over from any action that already uses it.
+            for other in HotkeyAction.allCases where other != action && self.shortcut(for: other) == shortcut {
+                saveBinding(.disabled, for: other)
+            }
             set(shortcut, for: action)
         }
         return true

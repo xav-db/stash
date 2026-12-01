@@ -21,6 +21,7 @@ if [[ "${1:-}" == "--install" ]]; then
     dest="$HOME/Applications/Stash.app"
     mkdir -p "$HOME/Applications"
     pkill -x Stash || true
+    while pgrep -x Stash >/dev/null; do sleep 0.2; done
     rm -rf "$dest"
     cp -R "$app" "$dest"
     open "$dest"

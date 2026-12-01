@@ -10,7 +10,8 @@ struct SettingsView: View {
     @AppStorage(Preferences.Key.autoPaste) private var autoPaste = true
     @AppStorage(Preferences.Key.secretClearSeconds) private var secretClearSeconds = 30
     @AppStorage(Preferences.Key.opPath) private var opPath = ""
-    @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
+    /// SMAppService is the source of truth; bumped after each change to re-read its status.
+    @State private var loginRevision = 0
     @State private var loginError: String?
 
     var body: some View {
@@ -34,7 +35,13 @@ struct SettingsView: View {
                 Stepper(
                     "Clear 1Password secrets after \(secretClearSeconds)s", value: $secretClearSeconds,
                     in: Preferences.secretClearRange, step: 5)
-                Toggle("Launch at login", isOn: $launchAtLogin)
+                Toggle("Launch at login", isOn: launchAtLogin)
+                if loginStatus == .requiresApproval {
+                    HStack {
+                        Text("Approve Stash in Login Items.").foregroundStyle(.secondary)
+                        Button("Open…") { SMAppService.openSystemSettingsLoginItems() }
+                    }
+                }
                 if let loginError {
                     Text(loginError).font(.caption).foregroundStyle(.red)
                 }
@@ -58,13 +65,25 @@ struct SettingsView: View {
         .fixedSize(horizontal: false, vertical: true)
         .onChange(of: historyLimit) { clipboard.applyPreferences() }
         .onDisappear { hotkeys.cancelRecording() }
-        .onChange(of: launchAtLogin) { _, enabled in
+        .onAppear { loginRevision += 1 }
+    }
+
+    private var loginStatus: SMAppService.Status {
+        _ = loginRevision
+        return SMAppService.mainApp.status
+    }
+
+    private var launchAtLogin: Binding<Bool> {
+        Binding {
+            [.enabled, .requiresApproval].contains(loginStatus)
+        } set: { enabled in
             do {
                 try enabled ? SMAppService.mainApp.register() : SMAppService.mainApp.unregister()
                 loginError = nil
             } catch {
                 loginError = error.localizedDescription
             }
+            loginRevision += 1
         }
     }
 }

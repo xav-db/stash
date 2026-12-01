@@ -4,12 +4,24 @@ import Testing
 @testable import StashCore
 
 @Suite struct ShortcutTests {
-    @Test func requiresCommandOptionOrControl() {
+    @Test func requiresCommandOrControl() {
         #expect(Shortcut(keyCode: 9, modifiers: [], key: "V") == nil)
         #expect(Shortcut(keyCode: 9, modifiers: [.shift], key: "V") == nil)
-        #expect(Shortcut(keyCode: 9, modifiers: [.command], key: "V") != nil)
-        #expect(Shortcut(keyCode: 9, modifiers: [.option], key: "V") != nil)
+        #expect(Shortcut(keyCode: 9, modifiers: [.option], key: "V") == nil)
+        #expect(Shortcut(keyCode: 9, modifiers: [.option, .shift], key: "V") == nil)
         #expect(Shortcut(keyCode: 9, modifiers: [.control], key: "V") != nil)
+        #expect(Shortcut(keyCode: 9, modifiers: [.command, .option], key: "V") != nil)
+    }
+
+    @Test(arguments: [UInt32(0), 6, 7, 8, 9])
+    func rejectsBareCommandEditingKeys(keyCode: UInt32) {
+        #expect(Shortcut(keyCode: keyCode, modifiers: [.command], key: "K") == nil)
+        #expect(Shortcut(keyCode: keyCode, modifiers: [.command, .shift], key: "K") != nil)
+        #expect(Shortcut(keyCode: keyCode, modifiers: [.control], key: "K") != nil)
+    }
+
+    @Test func allowsOtherBareCommandKeys() {
+        #expect(Shortcut(keyCode: 40, modifiers: [.command], key: "K") != nil)
     }
 
     @Test func requiresKeyName() {
@@ -24,14 +36,14 @@ import Testing
     static let carbonCases: [(Shortcut.Modifiers, UInt32)] = [
         ([.command], 256),
         ([.command, .shift], 768),
-        ([.option], 2048),
+        ([.option, .command], 2304),
         ([.control], 4096),
         ([.control, .option, .shift, .command], 6912),
     ]
 
     @Test(arguments: carbonCases)
     func carbonModifierBits(modifiers: Shortcut.Modifiers, expected: UInt32) throws {
-        let shortcut = try #require(Shortcut(keyCode: 0, modifiers: modifiers, key: "A"))
+        let shortcut = try #require(Shortcut(keyCode: 40, modifiers: modifiers, key: "K"))
         #expect(shortcut.carbonModifiers == expected)
     }
 
@@ -41,9 +53,14 @@ import Testing
         #expect(try JSONDecoder().decode(Shortcut.self, from: data) == shortcut)
     }
 
-    @Test func decodingRejectsInvalidShortcut() {
-        let json = Data(#"{"keyCode":9,"modifiers":4,"key":"V"}"#.utf8)
-        #expect(throws: DecodingError.self) { try JSONDecoder().decode(Shortcut.self, from: json) }
+    @Test(arguments: [
+        #"{"keyCode":9,"modifiers":4,"key":"V"}"#,  // ⇧ only
+        #"{"keyCode":9,"modifiers":2,"key":"V"}"#,  // ⌥ only
+        #"{"keyCode":9,"modifiers":8,"key":"V"}"#,  // bare ⌘V
+        #"{"keyCode":9,"modifiers":8,"key":""}"#,
+    ])
+    func decodingRejectsInvalidShortcut(json: String) {
+        #expect(throws: DecodingError.self) { try JSONDecoder().decode(Shortcut.self, from: Data(json.utf8)) }
     }
 
     @Test func defaultsAreDistinctAndTitled() {

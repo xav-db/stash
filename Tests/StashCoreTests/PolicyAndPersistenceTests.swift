@@ -22,6 +22,13 @@ import Testing
         #expect(policy.decide(types: [text, type], sourceBundleID: nil) == .skip(.transient))
     }
 
+    @Test func stashSecretMarkersAreRecognised() {
+        // Exactly what ClipboardController.copySecret writes.
+        let types = [ClipboardPolicy.concealed, ClipboardPolicy.transient, text]
+        #expect(policy.decide(types: types, sourceBundleID: nil) == .skip(.concealed))
+        #expect(policy.decide(types: [text, ClipboardPolicy.transient], sourceBundleID: nil) == .skip(.transient))
+    }
+
     @Test func concealedWinsOverTransient() {
         let types = [text, "org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType"]
         #expect(policy.decide(types: types, sourceBundleID: nil) == .skip(.concealed))
