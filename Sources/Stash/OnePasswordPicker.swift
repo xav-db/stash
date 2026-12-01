@@ -11,15 +11,50 @@ final class OnePasswordPickerModel: PickerModel {
         case failed(String)
     }
 
+    enum FieldsState {
+        case loading
+        case loaded([OPItemField])
+        case failed(String)
+    }
+
+    /// Which list the arrow keys and ⏎ act on.
+    enum Pane {
+        case items
+        case fields
+    }
+
+    /// What ⏎ / a button asked for.
+    enum Target {
+        case quick(OPQuickField)
+        case field(OPItemField)
+
+        var label: String {
+            switch self {
+            case .quick(let quick): quick.displayName.lowercased()
+            case .field(let field): field.displayLabel
+            }
+        }
+    }
+
+    /// The item list is reused for this long before opening the picker refreshes it.
+    static let listMaxAge = Duration.seconds(300)
+
     private(set) var state = ListState.loading
     var query = "" {
-        didSet { refilter() }
+        didSet {
+            pane = .items
+            refilter()
+        }
     }
     private(set) var filtered: [OPItem] = []
     private(set) var cursor = ListCursor(count: 0)
-    /// The field being fetched; non-nil while waiting on 1Password (e.g. Touch ID).
-    private(set) var fetching: OPField?
-    /// Last fetch or refresh error, shown above the footer.
+    private(set) var pane = Pane.items
+    private(set) var fieldCursor = ListCursor(count: 0)
+    /// Field lists by item ID. Metadata only; secret values are never stored.
+    private(set) var fieldsByItem: [String: FieldsState] = [:]
+    /// Label of what is being fetched; non-nil while waiting on 1Password (e.g. Touch ID).
+    private(set) var fetching: String?
+    /// Last fetch or refresh error, shown above the buttons.
     private(set) var message: String?
     private(set) var isRefreshing = false
     private(set) var focusRequest = 0
@@ -28,6 +63,15 @@ final class OnePasswordPickerModel: PickerModel {
     @ObservationIgnored var dismiss: (Dismissal) -> Void = { _ in }
     @ObservationIgnored var settled: () -> Void = {}
     @ObservationIgnored private var fetchTask: Task<Void, Never>?
+    @ObservationIgnored private var fieldsTask: Task<Void, Never>?
+    /// In-flight field loads by item ID, shared by the debounced preload and fetches.
+    @ObservationIgnored private var fieldLoads: [String: Task<[OPItemField], any Error>] = [:]
+    @ObservationIgnored private var lastRefresh: ContinuousClock.Instant?
+    @ObservationIgnored private var lastSelectedID: String?
+    @ObservationIgnored private var recents = Preferences.onePasswordRecents
+    /// Set when a password was pasted for an item that also has a one-time code; the code is
+    /// copied once the paste has happened (see ``didPaste()``).
+    @ObservationIgnored private var pendingCode: (item: OPItem, field: OPItemField, changeCount: Int)?
 
     init(clipboard: ClipboardController) {
         self.clipboard = clipboard
@@ -35,14 +79,34 @@ final class OnePasswordPickerModel: PickerModel {
 
     var selected: OPItem? { cursor.index.map { filtered[$0] } }
 
+    /// Listable fields of the selected item, or `nil` while unknown.
+    var selectedFields: [OPItemField]? {
+        guard let item = selected, case .loaded(let fields) = fieldsByItem[item.id] else { return nil }
+        return fields.filter(\.isListable)
+    }
+
+    var selectedField: OPItemField? {
+        guard pane == .fields, let fields = selectedFields else { return nil }
+        return fieldCursor.index.map { fields[$0] }
+    }
+
     /// 1Password may show an unlock prompt that takes focus; don't close underneath it.
-    var keepsOpenWhenInactive: Bool { fetching != nil || isRefreshing }
+    var keepsOpenWhenInactive: Bool {
+        fetching != nil || isRefreshing || selected.flatMap { fieldsByItem[$0.id]?.isLoading } == true
+    }
 
     func willShow() {
-        query = ""
+        pendingCode = nil
         message = nil
+        pane = .items
+        query = ""
         focusRequest += 1
-        refresh()
+        let isStale = lastRefresh.map { ContinuousClock.now - $0 > Self.listMaxAge } ?? true
+        if case .loaded = state, !isStale {
+            selectionMayHaveChanged()
+        } else {
+            refresh()
+        }
     }
 
     func didDismiss() {
@@ -50,7 +114,30 @@ final class OnePasswordPickerModel: PickerModel {
         fetchTask?.cancel()
         fetchTask = nil
         fetching = nil
+        fieldsTask?.cancel()
+        fieldsTask = nil
+        fieldLoads.values.forEach { $0.cancel() }
+        fieldLoads = [:]
+        // Drop half-loaded entries so a cancelled load is retried next time.
+        fieldsByItem = fieldsByItem.filter { !$0.value.isLoading }
     }
+
+    /// Copies the one-time code after a password paste, so the 2FA prompt that usually
+    /// follows is one ⌘V away. Skipped if anything else was copied in the meantime.
+    func didPaste() {
+        guard let pending = pendingCode, let client = makeClient() else { return }
+        pendingCode = nil
+        Task {
+            // Let the target app finish handling the synthetic ⌘V before the clipboard changes.
+            try? await Task.sleep(for: .milliseconds(400))
+            guard let code = try? await client.value(of: pending.field, in: pending.item),
+                clipboard.changeCount == pending.changeCount
+            else { return }
+            clipboard.copySecret(code, clearAfter: Preferences.secretClearDelay)
+        }
+    }
+
+    // MARK: Loading
 
     /// Reloads item metadata. Cached items stay visible while refreshing.
     func refresh() {
@@ -63,7 +150,12 @@ final class OnePasswordPickerModel: PickerModel {
         isRefreshing = true
         Task {
             do {
-                state = .loaded(try await client.listItems())
+                let items = try await client.listItems()
+                state = .loaded(items)
+                lastRefresh = .now
+                fieldsByItem = [:]
+                recents.retain(Set(items.map(\.id)))
+                Preferences.onePasswordRecents = recents
                 message = nil
             } catch {
                 let description = error.localizedDescription
@@ -75,23 +167,81 @@ final class OnePasswordPickerModel: PickerModel {
         }
     }
 
-    func fetch(_ field: OPField, paste: Bool) {
+    /// Loads the selected item's fields once the selection has rested briefly, so arrowing
+    /// through the list doesn't start a 1Password call per row.
+    private func selectionMayHaveChanged() {
+        guard selected?.id != lastSelectedID || selected.map({ fieldsByItem[$0.id] == nil }) == true else { return }
+        lastSelectedID = selected?.id
+        pane = .items
+        fieldCursor.reset(count: selectedFields?.count ?? 0)
+        fieldsTask?.cancel()
+        guard let item = selected, fieldsByItem[item.id] == nil else { return }
+        fieldsTask = Task {
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            _ = try? await fields(for: item)
+        }
+    }
+
+    /// The item's fields, from cache, an in-flight load, or a new 1Password call.
+    private func fields(for item: OPItem) async throws -> [OPItemField] {
+        if case .loaded(let fields) = fieldsByItem[item.id] { return fields }
+        if let inFlight = fieldLoads[item.id] { return try await inFlight.value }
+        guard let client = makeClient() else { throw OnePasswordError.cliNotFound }
+        fieldsByItem[item.id] = .loading
+        let load = Task { try await client.fields(of: item) }
+        fieldLoads[item.id] = load
+        defer { fieldLoads[item.id] = nil }
+        do {
+            let fields = try await load.value
+            fieldsByItem[item.id] = .loaded(fields)
+            // First load for this item, so there is no field selection to preserve.
+            if item.id == selected?.id { fieldCursor.reset(count: selectedFields?.count ?? 0) }
+            settled()
+            return fields
+        } catch {
+            // A cancelled load (panel closed) is simply retried next time.
+            fieldsByItem[item.id] = error is CancellationError ? nil : .failed(error.localizedDescription)
+            settled()
+            throw error
+        }
+    }
+
+    // MARK: Fetching
+
+    func fetch(_ target: Target, paste: Bool) {
         guard fetching == nil, let item = selected else { return }
         guard let client = makeClient() else {
             message = OnePasswordError.cliNotFound.localizedDescription
             return
         }
-        fetching = field
+        fetching = target.label
         message = nil
+        pendingCode = nil
         fetchTask = Task {
             do {
-                let value = try await client.value(of: field, for: item)
+                let fields = try await fields(for: item)
+                let field: OPItemField
+                switch target {
+                case .field(let chosen): field = chosen
+                case .quick(let quick):
+                    guard let resolved = quick.resolve(in: fields) else { throw OnePasswordError.missingField(quick) }
+                    field = resolved
+                }
+                let value = try await client.value(of: field, in: item)
                 guard !Task.isCancelled else { return }
                 fetching = nil
+                recents.use(item.id)
+                Preferences.onePasswordRecents = recents
                 if field.isSecret {
                     clipboard.copySecret(value, clearAfter: Preferences.secretClearDelay)
                 } else {
                     clipboard.copy(value)
+                }
+                if paste, Preferences.copyCodeAfterPassword, field == OPQuickField.password.resolve(in: fields),
+                    let code = OPQuickField.oneTimePassword.resolve(in: fields)
+                {
+                    pendingCode = (item, code, clipboard.changeCount)
                 }
                 dismiss(paste ? .paste : .copyOnly)
             } catch {
@@ -103,53 +253,118 @@ final class OnePasswordPickerModel: PickerModel {
         }
     }
 
+    // MARK: Selection
+
     func choose(row: Int) {
         guard cursor.select(row) else { return }
-        fetch(.password, paste: true)
+        selectionMayHaveChanged()
+        fetch(.quick(.password), paste: true)
     }
 
     func select(row: Int) {
         cursor.select(row)
+        selectionMayHaveChanged()
+    }
+
+    func selectField(row: Int) {
+        guard selectedFields != nil else { return }
+        pane = .fields
+        fieldCursor.select(row)
+    }
+
+    func chooseField(row: Int) {
+        selectField(row: row)
+        selectedField.map { fetch(.field($0), paste: true) }
     }
 
     func handleKey(_ event: NSEvent) -> Bool {
-        if let step = event.verticalStep {
-            cursor.move(by: step)
-            return true
-        }
         let modifiers = event.shortcutModifiers
         let paste = !modifiers.contains(.shift)
-        if event.isReturn, modifiers.subtracting(.shift).isEmpty {
-            fetch(.password, paste: paste)
-            return true
+        let isTab = event.keyCode == KeyCode.tab
+
+        switch pane {
+        case .fields:
+            if let step = event.verticalStep {
+                fieldCursor.move(by: step)
+                return true
+            }
+            if event.isReturn, modifiers.subtracting(.shift).isEmpty {
+                selectedField.map { fetch(.field($0), paste: paste) }
+                return true
+            }
+            let backToItems =
+                event.keyCode == KeyCode.escape || event.keyCode == KeyCode.leftArrow && modifiers.isEmpty
+                || isTab && modifiers == [.shift]
+            if backToItems {
+                pane = .items
+                return true
+            }
+        case .items:
+            if let step = event.verticalStep {
+                cursor.move(by: step)
+                selectionMayHaveChanged()
+                return true
+            }
+            if event.isReturn, modifiers.subtracting(.shift).isEmpty {
+                fetch(.quick(.password), paste: paste)
+                return true
+            }
+            let intoFields =
+                isTab && modifiers.isEmpty || event.keyCode == KeyCode.rightArrow && modifiers.isEmpty && query.isEmpty
+            if intoFields, let item = selected {
+                pane = .fields
+                if fieldsByItem[item.id] == nil || fieldsByItem[item.id]?.isFailed == true {
+                    fieldsByItem[item.id] = nil
+                    fieldsTask?.cancel()
+                    fieldsTask = Task { _ = try? await fields(for: item) }
+                }
+                return true
+            }
         }
+
         switch (modifiers.subtracting(.shift), event.baseCharacter) {
-        case ([.command], "u"): fetch(.username, paste: paste)
-        case ([.command], "o"): fetch(.oneTimePassword, paste: paste)
+        case ([.command], "u"): fetch(.quick(.username), paste: paste)
+        case ([.command], "o"): fetch(.quick(.oneTimePassword), paste: paste)
         case ([.command], "r"): refresh()
         default: return false
         }
         return true
     }
 
-    /// Re-applies the query. With `keepingSelection`, the selection follows the same item
-    /// (by ID) when a background refresh reorders or changes the list.
+    /// Re-applies the query and recency ranking. With `keepingSelection`, the selection
+    /// follows the same item (by ID) when a background refresh reorders or changes the list.
     private func refilter(keepingSelection: Bool = false) {
         let keptID = selected?.id
         let query = SearchQuery(query)
         filtered =
-            if case .loaded(let items) = state { items.filter { $0.matches(query) } } else { [] }
-        guard keepingSelection else { return cursor.reset(count: filtered.count) }
-        cursor.resize(count: filtered.count)
-        if let row = filtered.firstIndex(where: { $0.id == keptID }) {
-            cursor.select(row)
+            if case .loaded(let items) = state { recents.ranked(items.filter { $0.matches(query) }) } else { [] }
+        if keepingSelection {
+            cursor.resize(count: filtered.count)
+            if let row = filtered.firstIndex(where: { $0.id == keptID }) {
+                cursor.select(row)
+            }
+        } else {
+            cursor.reset(count: filtered.count)
         }
+        selectionMayHaveChanged()
     }
 
     private func makeClient() -> OnePasswordClient? {
         let executable = Preferences.opPath.map { URL(filePath: $0) } ?? OnePasswordClient.locate()
         // Generous timeout: the user may be reading a Touch ID / master password prompt.
         return executable.map { OnePasswordClient(executable: $0, runner: ProcessRunner(timeout: .seconds(90))) }
+    }
+}
+
+extension OnePasswordPickerModel.FieldsState {
+    var isLoading: Bool {
+        guard case .loading = self else { return false }
+        return true
+    }
+
+    var isFailed: Bool {
+        guard case .failed = self else { return false }
+        return true
     }
 }
 
@@ -180,11 +395,19 @@ struct OnePasswordPickerView: View {
     }
 
     private var hints: [KeyHint] {
-        [
-            KeyHint(keys: "⏎", label: "password"), KeyHint(keys: "⌘U", label: "username"),
-            KeyHint(keys: "⌘O", label: "one-time code"), KeyHint(keys: "⇧", label: "copy only"),
-            KeyHint(keys: "⌘R", label: "refresh"),
-        ]
+        switch model.pane {
+        case .items:
+            [
+                KeyHint(keys: "⏎", label: "password"), KeyHint(keys: "⌘U", label: "username"),
+                KeyHint(keys: "⌘O", label: "code"), KeyHint(keys: "⇥", label: "all fields"),
+                KeyHint(keys: "⇧", label: "copy only"), KeyHint(keys: "⌘R", label: "refresh"),
+            ]
+        case .fields:
+            [
+                KeyHint(keys: "↑↓", label: "choose field"), KeyHint(keys: "⏎", label: "paste"),
+                KeyHint(keys: "⇧⏎", label: "copy"), KeyHint(keys: "esc", label: "back to items"),
+            ]
+        }
     }
 
     @ViewBuilder private var results: some View {
@@ -213,6 +436,7 @@ struct OnePasswordPickerView: View {
                         .joined(separator: " · "),
                     accessory: nil)
             }
+            .opacity(model.pane == .fields ? 0.55 : 1)
         }
     }
 }
@@ -222,27 +446,19 @@ private struct ItemDetail: View {
     let model: OnePasswordPickerModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 14) {
-                SymbolTile(symbol: item.symbol, tint: .blue, size: 48)
+                SymbolTile(symbol: item.symbol, tint: .blue, size: 44)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(item.title).font(.system(size: 18, weight: .semibold)).lineLimit(2)
+                    Text(item.title).font(.system(size: 17, weight: .semibold)).lineLimit(2)
                     Label(item.vault.name, systemImage: "lock.rectangle.stack")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 }
             }
 
-            VStack(alignment: .leading, spacing: 10) {
-                if let subtitle = item.subtitle, !subtitle.isEmpty {
-                    field("person", subtitle)
-                }
-                ForEach(item.urls.prefix(3), id: \.href) { link in
-                    field("globe", URL(string: link.href)?.host ?? link.href)
-                }
-            }
-
-            Spacer(minLength: 0)
+            fields
+                .frame(maxHeight: .infinity, alignment: .top)
 
             if let status {
                 Label(status.text, systemImage: status.symbol)
@@ -253,9 +469,9 @@ private struct ItemDetail: View {
             }
 
             HStack(spacing: 8) {
-                action(.password, keys: "⏎", symbol: "key.fill").buttonStyle(.glassProminent)
-                action(.username, keys: "⌘U", symbol: "person.fill").buttonStyle(.glass)
-                action(.oneTimePassword, keys: "⌘O", symbol: "clock.badge.checkmark").buttonStyle(.glass)
+                action(.password, symbol: "key.fill").buttonStyle(.glassProminent)
+                action(.username, symbol: "person.fill").buttonStyle(.glass)
+                action(.oneTimePassword, symbol: "clock.badge.checkmark").buttonStyle(.glass)
             }
             .controlSize(.large)
             .disabled(model.fetching != nil)
@@ -263,28 +479,92 @@ private struct ItemDetail: View {
         .padding(20)
     }
 
-    private func field(_ symbol: String, _ value: String) -> some View {
-        Label(value, systemImage: symbol)
-            .font(.system(size: 13))
-            .lineLimit(1)
-            .truncationMode(.middle)
-            .textSelection(.enabled)
+    @ViewBuilder private var fields: some View {
+        switch model.fieldsByItem[item.id] {
+        case .loaded:
+            let fields = model.selectedFields ?? []
+            if fields.isEmpty {
+                Text("No fields").font(.system(size: 12)).foregroundStyle(.secondary)
+            } else {
+                ResultList(
+                    items: fields.enumerated().map { FieldRow(index: $0.offset, field: $0.element) },
+                    selectedIndex: model.pane == .fields ? model.fieldCursor.index : nil,
+                    onSelect: { model.selectField(row: $0) }, onChoose: { model.chooseField(row: $0) }
+                ) { row, _, isSelected in
+                    ResultRow(
+                        symbol: row.field.symbol, tint: row.field.isSecret ? .orange : .teal,
+                        title: row.field.displayLabel, subtitle: row.preview, accessory: isSelected ? "⏎" : nil)
+                }
+                .padding(-8)
+            }
+        case .failed(let error):
+            Label(error, systemImage: "exclamationmark.triangle")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .lineLimit(3)
+        case .loading, nil:
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("Loading fields…").font(.system(size: 12)).foregroundStyle(.secondary)
+            }
+        }
     }
 
-    private func action(_ field: OPField, keys: String, symbol: String) -> some View {
+    private func action(_ quick: OPQuickField, symbol: String) -> some View {
         Button {
-            model.fetch(field, paste: true)
+            model.fetch(.quick(quick), paste: true)
         } label: {
-            Label(field == .oneTimePassword ? "Code" : field.displayName, systemImage: symbol)
+            Label(quick == .oneTimePassword ? "Code" : quick.displayName, systemImage: symbol)
         }
-        .help("\(field.displayName) (\(keys))")
+        .help(quick.displayName)
     }
 
     private var status: (text: String, symbol: String, isError: Bool)? {
-        if let field = model.fetching {
-            return ("Waiting for 1Password to unlock \(field.displayName.lowercased())…", "touchid", false)
+        if let label = model.fetching {
+            return ("Waiting for 1Password: \(label)…", "touchid", false)
         }
         return model.message.map { ($0, "exclamationmark.triangle.fill", true) }
+    }
+}
+
+/// A field row; identified by position because field IDs are only unique per section.
+private struct FieldRow: Identifiable {
+    let index: Int
+    let field: OPItemField
+    var id: Int { index }
+
+    /// Never shows secrets; plain values are shown on one line.
+    var preview: String {
+        if field.isOneTimePassword { return "One-time code" }
+        if field.isSecret { return "••••••••" }
+        let value = (field.value ?? "").split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+        let section = field.section?.label.flatMap { $0.isEmpty ? nil : $0 }
+        return [section, String(value.prefix(120))].compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
+extension OPItemField {
+    var symbol: String {
+        switch type {
+        case "OTP": "clock.badge.checkmark"
+        case "EMAIL": "envelope"
+        case "URL": "globe"
+        case "PHONE": "phone"
+        case "CREDIT_CARD_NUMBER": "creditcard"
+        case "SSHKEY": "lock.shield"
+        case "ADDRESS": "house"
+        case "DATE", "MONTH_YEAR": "calendar"
+        default:
+            if purpose == "USERNAME" {
+                "person"
+            } else if purpose == "NOTES" {
+                "note.text"
+            } else if isSecret {
+                "key"
+            } else {
+                "text.alignleft"
+            }
+        }
     }
 }
 
@@ -297,6 +577,8 @@ extension OPItem {
         case "SECURE_NOTE": "note.text"
         case "API_CREDENTIAL": "terminal.fill"
         case "SSH_KEY": "lock.shield.fill"
+        case "DATABASE": "cylinder.split.1x2.fill"
+        case "SERVER": "server.rack"
         default: "doc.fill"
         }
     }

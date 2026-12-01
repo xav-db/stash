@@ -10,6 +10,7 @@ struct SettingsView: View {
     @AppStorage(Preferences.Key.autoPaste) private var autoPaste = true
     @AppStorage(Preferences.Key.secretClearSeconds) private var secretClearSeconds = 30
     @AppStorage(Preferences.Key.opPath) private var opPath = ""
+    @AppStorage(Preferences.Key.copyCodeAfterPassword) private var copyCodeAfterPassword = true
     /// SMAppService is the source of truth; bumped after each change to re-read its status.
     @State private var loginRevision = 0
     @State private var loginError: String?
@@ -49,7 +50,8 @@ struct SettingsView: View {
                     Text(loginError).font(.caption).foregroundStyle(.red)
                 }
             }
-            Section("1Password CLI") {
+            Section("1Password") {
+                Toggle("After pasting a password, copy its one-time code", isOn: $copyCodeAfterPassword)
                 TextField(
                     "op path", text: $opPath,
                     prompt: Text(OnePasswordClient.locate()?.path ?? "not found — brew install 1password-cli"))

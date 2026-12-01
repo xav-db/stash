@@ -1,4 +1,5 @@
 import Foundation
+import StashCore
 
 /// UserDefaults keys and defaults. Views bind with `@AppStorage(Preferences.Key...)`.
 enum Preferences {
@@ -7,6 +8,8 @@ enum Preferences {
         static let autoPaste = "autoPaste"
         static let secretClearSeconds = "secretClearSeconds"
         static let opPath = "opPath"
+        static let copyCodeAfterPassword = "copyCodeAfterPassword"
+        static let onePasswordRecents = "onePasswordRecentItemIDs"
     }
 
     static let historyLimitRange = 10...1000
@@ -18,6 +21,7 @@ enum Preferences {
             Key.autoPaste: true,
             Key.secretClearSeconds: 30,
             Key.opPath: "",
+            Key.copyCodeAfterPassword: true,
         ])
     }
 
@@ -31,6 +35,16 @@ enum Preferences {
 
     static var secretClearDelay: Duration {
         .seconds(UserDefaults.standard.integer(forKey: Key.secretClearSeconds).clamped(to: secretClearRange))
+    }
+
+    static var copyCodeAfterPassword: Bool {
+        UserDefaults.standard.bool(forKey: Key.copyCodeAfterPassword)
+    }
+
+    /// Recently used 1Password item IDs (IDs only; no titles or secrets).
+    static var onePasswordRecents: RecentItems {
+        get { RecentItems(ids: UserDefaults.standard.stringArray(forKey: Key.onePasswordRecents) ?? []) }
+        set { UserDefaults.standard.set(newValue.ids, forKey: Key.onePasswordRecents) }
     }
 
     /// A user-specified `op` path, or `nil` to auto-detect.

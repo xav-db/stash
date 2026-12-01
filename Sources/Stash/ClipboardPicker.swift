@@ -45,6 +45,8 @@ final class ClipboardPickerModel: PickerModel {
         mode = .browsing
     }
 
+    func didPaste() {}
+
     func reload(keepingSelection: Bool) {
         entries = clipboard.store.entries(matching: query)
         keepingSelection ? cursor.resize(count: entries.count) : cursor.reset(count: entries.count)

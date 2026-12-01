@@ -130,27 +130,31 @@ private func client(_ runner: FakeRunner) -> OnePasswordClient {
         #expect(runner.calls.last == ["read", "--no-newline", "op://vault456/item123/cred"])
     }
 
-    @Test func oneTimePasswordUsesOTPFlagAndIsTrimmed() async throws {
+    @Test func oneTimePasswordReadsOTPAttributeAndIsTrimmed() async throws {
         let runner = FakeRunner.item(loginJSON, value: "123456\n")
         #expect(try await client(runner).value(of: .oneTimePassword, for: item) == "123456")
-        #expect(runner.calls.last == ["item", "get", "item123", "--vault", "vault456", "--otp"])
+        #expect(runner.calls.last == ["read", "--no-newline", "op://vault456/item123/x7k2totp?attribute=otp"])
     }
 
-    @Test(arguments: OPField.allCases)
-    func missingFieldThrowsFriendlyErrorWithoutReadingSecrets(field: OPField) async {
+    @Test(arguments: OPQuickField.allCases)
+    func missingFieldThrowsFriendlyErrorWithoutReadingSecrets(field: OPQuickField) async {
         let runner = FakeRunner.item(#"{"id":"note"}"#)
-        await #expect(throws: OnePasswordError.emptyValue(field)) {
+        await #expect(throws: OnePasswordError.missingField(field)) {
             try await client(runner).value(of: field, for: item)
         }
         #expect(runner.calls.count == 1)
     }
 
-    @Test(arguments: OPField.allCases)
-    func emptyValueThrows(field: OPField) async {
+    static let emptyCases: [(OPQuickField, String)] = [
+        (.username, "Username"), (.password, "Password"), (.oneTimePassword, "Authenticator"),
+    ]
+
+    @Test(arguments: emptyCases)
+    func emptyValueThrows(field: OPQuickField, label: String) async {
         let json =
             #"{"fields":[{"id":"u","type":"STRING","purpose":"USERNAME","value":""},"#
-            + #"{"id":"p","type":"CONCEALED","purpose":"PASSWORD"},{"id":"o","type":"OTP"}]}"#
-        await #expect(throws: OnePasswordError.emptyValue(field)) {
+            + #"{"id":"p","type":"CONCEALED","purpose":"PASSWORD"},{"id":"o","type":"OTP","label":"Authenticator"}]}"#
+        await #expect(throws: OnePasswordError.emptyField(label)) {
             // Passwords are returned verbatim, so only a truly empty read counts as empty.
             try await client(.item(json, value: field == .oneTimePassword ? "\n" : "")).value(of: field, for: item)
         }
@@ -169,22 +173,82 @@ private func client(_ runner: FakeRunner) -> OnePasswordClient {
         }
     }
 
-    @Test func fieldSelectionPrefersPurpose() {
+    @Test func quickFieldResolutionPrefersPurpose() {
         let fields = [
-            OPItemField(id: "e", type: "EMAIL", purpose: nil, label: "email", value: "a@b.c"),
+            OPItemField(id: "e", type: "EMAIL", label: "email", value: "a@b.c"),
             OPItemField(id: "u", type: "STRING", purpose: "USERNAME", label: "login", value: "me"),
-            OPItemField(id: "c", type: "CONCEALED", purpose: nil, label: "PIN", value: nil),
-            OPItemField(id: "p", type: "CONCEALED", purpose: "PASSWORD", label: "pw", value: nil),
+            OPItemField(id: "c", type: "CONCEALED", label: "PIN"),
+            OPItemField(id: "p", type: "CONCEALED", purpose: "PASSWORD", label: "pw"),
+            OPItemField(id: "t1", type: "OTP"),
+            OPItemField(id: "t2", type: "OTP"),
         ]
-        #expect(OnePasswordClient.usernameField(in: fields)?.id == "u")
-        #expect(OnePasswordClient.passwordField(in: fields)?.id == "p")
-        #expect(OnePasswordClient.usernameField(in: []) == nil)
-        #expect(OnePasswordClient.passwordField(in: []) == nil)
+        #expect(OPQuickField.username.resolve(in: fields)?.id == "u")
+        #expect(OPQuickField.password.resolve(in: fields)?.id == "p")
+        #expect(OPQuickField.oneTimePassword.resolve(in: fields)?.id == "t1")
+        #expect(OPQuickField.allCases.allSatisfy { $0.resolve(in: []) == nil })
     }
 
     @Test func concealedFieldIsNeverUsedAsUsername() {
-        let fields = [OPItemField(id: "x", type: "CONCEALED", purpose: nil, label: "username", value: "secret")]
-        #expect(OnePasswordClient.usernameField(in: fields) == nil)
+        let fields = [OPItemField(id: "x", type: "CONCEALED", label: "username", value: "secret")]
+        #expect(OPQuickField.username.resolve(in: fields) == nil)
+    }
+
+    // MARK: Any field
+
+    @Test func fieldsAreDecodedInOrderAndExposed() async throws {
+        let fields = try await client(.item(loginJSON)).fields(of: item)
+        #expect(fields.map(\.id) == ["username", "password", "notesPlain", "x7k2totp"])
+        #expect(fields.map(\.isSecret) == [false, true, false, true])
+    }
+
+    @Test func structuredValuesDoNotBreakDecoding() async throws {
+        let json = """
+            {"fields":[
+              {"id":"addr","type":"ADDRESS","label":"address","value":{"street":"1 Main St","city":"X"}},
+              {"id":"key","type":"CONCEALED","label":"API key","section":{"id":"s1","label":"Prod"}},
+              {"id":"bare"}
+            ]}
+            """
+        let fields = try await client(.item(json)).fields(of: item)
+        #expect(fields.map(\.id) == ["addr", "key", "bare"])
+        #expect(fields[0].value == nil)
+        #expect(fields[1].section == .init(id: "s1", label: "Prod"))
+        #expect(fields[2].type == "STRING")
+    }
+
+    @Test func nonSecretKnownValueNeedsNoExtraCall() async throws {
+        let runner = FakeRunner.item("")
+        let field = OPItemField(id: "url", type: "URL", label: "website", value: "https://x.example")
+        #expect(try await client(runner).value(of: field, in: item) == "https://x.example")
+        #expect(runner.calls.isEmpty)
+    }
+
+    @Test func nonSecretWithoutValueIsRead() async throws {
+        let runner = FakeRunner.item("", value: "1 Main St")
+        let field = OPItemField(id: "addr", type: "ADDRESS", label: "address")
+        #expect(try await client(runner).value(of: field, in: item) == "1 Main St")
+        #expect(runner.calls == [["read", "--no-newline", "op://vault456/item123/addr"]])
+    }
+
+    @Test func secretFieldIsReadEvenIfListHasAValue() async throws {
+        let runner = FakeRunner.item("", value: "fresh")
+        let field = OPItemField(id: "k", type: "CONCEALED", label: "API key", value: "stale", section: .init(id: "s1"))
+        #expect(try await client(runner).value(of: field, in: item) == "fresh")
+        #expect(runner.calls == [["read", "--no-newline", "op://vault456/item123/s1/k"]])
+    }
+
+    @Test func specificOTPFieldUsesItsOwnReference() async throws {
+        let runner = FakeRunner.item("", value: " 654321\n")
+        let field = OPItemField(id: "t2", type: "OTP", label: "Backup", section: .init(id: "sec"))
+        #expect(try await client(runner).value(of: field, in: item) == "654321")
+        #expect(runner.calls == [["read", "--no-newline", "op://vault456/item123/sec/t2?attribute=otp"]])
+    }
+
+    @Test func quickActionUsesProvidedFieldsWithoutRefetching() async throws {
+        let runner = FakeRunner.item("", value: "pw")
+        let fields = [OPItemField(id: "p", type: "CONCEALED", purpose: "PASSWORD")]
+        #expect(try await client(runner).value(of: .password, in: item, fields: fields) == "pw")
+        #expect(runner.calls == [["read", "--no-newline", "op://vault456/item123/p"]])
     }
 
     @Test(arguments: [
@@ -200,7 +264,7 @@ private func client(_ runner: FakeRunner) -> OnePasswordClient {
             let body = arguments.contains("--format=json") ? Data(loginJSON.utf8) : Data([0xFF, 0xFE])
             return CommandOutput(status: 0, stdout: body, stderr: Data())
         }
-        await #expect(throws: OnePasswordError.emptyValue(.password)) {
+        await #expect(throws: OnePasswordError.emptyField("password")) {
             try await client(runner).value(of: .password, for: item)
         }
     }
@@ -233,7 +297,8 @@ private func client(_ runner: FakeRunner) -> OnePasswordClient {
         #expect(OnePasswordError.cliNotFound.errorDescription?.contains("brew install 1password-cli") == true)
         #expect(OnePasswordError.commandFailed("").errorDescription == "1Password CLI failed.")
         #expect(OnePasswordError.commandFailed("boom").errorDescription == "boom")
-        #expect(OnePasswordError.emptyValue(.oneTimePassword).errorDescription == "This item has no one-time code.")
+        #expect(OnePasswordError.missingField(.oneTimePassword).errorDescription == "This item has no one-time code.")
+        #expect(OnePasswordError.emptyField("API key").errorDescription == "“API key” is empty.")
         #expect(OnePasswordError.timedOut.errorDescription?.contains("in time") == true)
     }
 }
@@ -246,9 +311,37 @@ private func client(_ runner: FakeRunner) -> OnePasswordClient {
         #expect(!item.matches(SearchQuery("personal")))
     }
 
-    @Test func fieldMetadata() {
-        #expect(OPField.allCases.map(\.displayName) == ["Password", "Username", "One-time code"])
-        #expect(OPField.allCases.map(\.isSecret) == [true, false, true])
+    @Test func quickFieldNames() {
+        #expect(OPQuickField.allCases.map(\.displayName) == ["Password", "Username", "One-time code"])
+    }
+}
+
+@Suite struct OPItemFieldTests {
+    static let secretCases: [(String, String?, Bool)] = [
+        ("CONCEALED", nil, true), ("CREDIT_CARD_NUMBER", nil, true), ("SSHKEY", nil, true), ("OTP", nil, true),
+        ("STRING", "PASSWORD", true), ("STRING", nil, false), ("EMAIL", nil, false), ("URL", nil, false),
+    ]
+
+    @Test(arguments: secretCases)
+    func secretClassification(type: String, purpose: String?, secret: Bool) {
+        #expect(OPItemField(id: "f", type: type, purpose: purpose).isSecret == secret)
+    }
+
+    @Test func displayLabelFallbacks() {
+        #expect(
+            OPItemField(id: "notesPlain", type: "STRING", purpose: "NOTES", label: "notesPlain").displayLabel == "Notes"
+        )
+        #expect(OPItemField(id: "f", type: "STRING", label: "  API URL ").displayLabel == "API URL")
+        #expect(OPItemField(id: "u", type: "STRING", purpose: "USERNAME", label: " ").displayLabel == "Username")
+        #expect(OPItemField(id: "p", type: "CONCEALED", purpose: "PASSWORD").displayLabel == "Password")
+        #expect(OPItemField(id: "raw_id", type: "STRING").displayLabel == "raw_id")
+    }
+
+    @Test func listableFields() {
+        #expect(OPItemField(id: "s", type: "CONCEALED").isListable)
+        #expect(OPItemField(id: "v", type: "STRING", value: "x").isListable)
+        #expect(!OPItemField(id: "e", type: "STRING", value: "").isListable)
+        #expect(!OPItemField(id: "n", type: "STRING").isListable)
     }
 }
 

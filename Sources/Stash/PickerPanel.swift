@@ -20,6 +20,8 @@ protocol PickerModel: AnyObject {
     var keepsOpenWhenInactive: Bool { get }
     func willShow()
     func didDismiss()
+    /// Called after Stash pasted into the target app (not after copy-only or a skipped paste).
+    func didPaste()
     /// Set by the panel controller; the model calls it to close the panel.
     var dismiss: (Dismissal) -> Void { get set }
     /// Set by the panel controller; the model calls it when ``keepsOpenWhenInactive`` turns
@@ -157,6 +159,7 @@ final class PickerPanelController: NSObject, NSWindowDelegate {
                 else { continue }
                 try? await Task.sleep(for: .milliseconds(30))
                 Paster.pressCommandV()
+                model.didPaste()
                 return
             }
             log.notice("Paste skipped: target app never became frontmost; value was copied only")
@@ -222,6 +225,9 @@ enum KeyCode {
     static let delete: UInt16 = 51
     static let upArrow: UInt16 = 126
     static let downArrow: UInt16 = 125
+    static let leftArrow: UInt16 = 123
+    static let rightArrow: UInt16 = 124
+    static let tab: UInt16 = 48
     /// Digit row 1–9 (kVK_ANSI_1…9) by physical position, so ⌘1–9 works on any layout.
     /// Keypad 1–9 work too.
     static let digitRow: [UInt16: Int] = [

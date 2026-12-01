@@ -48,20 +48,32 @@ public struct OPItem: Decodable, Hashable, Identifiable, Sendable {
     }
 }
 
-/// A field from `op item get --format=json`.
-struct OPItemField: Decodable, Equatable, Sendable {
-    struct Section: Decodable, Equatable, Sendable {
-        let id: String
+/// A field from `op item get --format=json`. Secret values are never taken from here; they
+/// are read one at a time with ``OnePasswordClient/value(of:in:)``.
+public struct OPItemField: Decodable, Hashable, Sendable {
+    public struct Section: Decodable, Hashable, Sendable {
+        public let id: String
+        public let label: String?
+
+        public init(id: String, label: String? = nil) {
+            self.id = id
+            self.label = label
+        }
     }
 
-    let id: String
-    let type: String
-    let purpose: String?
-    let label: String?
-    let value: String?
-    let section: Section?
+    public let id: String
+    public let type: String
+    public let purpose: String?
+    public let label: String?
+    /// Plain-text value for non-secret fields. `nil` for secrets and for structured values
+    /// (e.g. addresses), which are read with `op read` instead.
+    public let value: String?
+    public let section: Section?
 
-    init(id: String, type: String, purpose: String?, label: String?, value: String?, section: Section? = nil) {
+    public init(
+        id: String, type: String, purpose: String? = nil, label: String? = nil, value: String? = nil,
+        section: Section? = nil
+    ) {
         self.id = id
         self.type = type
         self.purpose = purpose
@@ -69,6 +81,41 @@ struct OPItemField: Decodable, Equatable, Sendable {
         self.value = value
         self.section = section
     }
+
+    enum CodingKeys: String, CodingKey { case id, type, purpose, label, value, section }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        type = try container.decodeIfPresent(String.self, forKey: .type) ?? "STRING"
+        purpose = try container.decodeIfPresent(String.self, forKey: .purpose)
+        label = try container.decodeIfPresent(String.self, forKey: .label)
+        // Some field types (addresses, …) carry objects; one odd field must not make the whole
+        // item unreadable.
+        value = try? container.decodeIfPresent(String.self, forKey: .value)
+        section = try? container.decodeIfPresent(Section.self, forKey: .section)
+    }
+
+    static let secretTypes: Set<String> = ["CONCEALED", "CREDIT_CARD_NUMBER", "SSHKEY", "OTP"]
+
+    /// Secrets are never displayed, always fetched on demand, and copied as concealed.
+    public var isSecret: Bool { Self.secretTypes.contains(type) || purpose == "PASSWORD" }
+
+    public var isOneTimePassword: Bool { type == "OTP" }
+
+    public var displayLabel: String {
+        if purpose == "NOTES" { return "Notes" }
+        if let label = label?.trimmingCharacters(in: .whitespaces), !label.isEmpty { return label }
+        return switch purpose {
+        case "USERNAME": "Username"
+        case "PASSWORD": "Password"
+        default: id
+        }
+    }
+
+    /// Worth listing: secrets always (their value is unknown until read), other fields only
+    /// when they have a value.
+    public var isListable: Bool { isSecret || !(value ?? "").isEmpty }
 }
 
 struct OPItemDetails: Decodable, Sendable {
@@ -83,8 +130,8 @@ struct OPItemDetails: Decodable, Sendable {
     }
 }
 
-/// Which secret to fetch from an item.
-public enum OPField: String, CaseIterable, Sendable {
+/// The three one-keystroke actions on an item.
+public enum OPQuickField: String, CaseIterable, Sendable {
     case password
     case username
     case oneTimePassword
@@ -97,8 +144,22 @@ public enum OPField: String, CaseIterable, Sendable {
         }
     }
 
-    /// Usernames are not secret; passwords and one-time codes are.
-    public var isSecret: Bool { self != .username }
+    /// Picks the field this action means in `fields`, preferring 1Password's own `purpose`.
+    public func resolve(in fields: [OPItemField]) -> OPItemField? {
+        switch self {
+        case .username:
+            let labels: Set<String> = ["username", "user name", "user", "email", "e-mail", "login"]
+            return fields.first { $0.purpose == "USERNAME" }
+                ?? fields.first { !$0.isSecret && labels.contains($0.label?.lowercased() ?? "") }
+                ?? fields.first { $0.type == "EMAIL" }
+        case .password:
+            return fields.first { $0.purpose == "PASSWORD" }
+                ?? fields.first { $0.type == "CONCEALED" && $0.label?.lowercased() == "password" }
+                ?? fields.first { $0.type == "CONCEALED" }
+        case .oneTimePassword:
+            return fields.first(where: \.isOneTimePassword)
+        }
+    }
 }
 
 public enum OnePasswordError: Error, Equatable, LocalizedError {
@@ -106,8 +167,10 @@ public enum OnePasswordError: Error, Equatable, LocalizedError {
     case cliNotFound
     /// `op` exited non-zero. Carries its stderr, which never contains the secret.
     case commandFailed(String)
-    /// `op` succeeded but returned an empty value (e.g. the item has no such field).
-    case emptyValue(OPField)
+    /// The item has no field for this quick action.
+    case missingField(OPQuickField)
+    /// The field exists but `op` returned nothing for it.
+    case emptyField(String)
     case timedOut
 
     public var errorDescription: String? {
@@ -117,8 +180,10 @@ public enum OnePasswordError: Error, Equatable, LocalizedError {
                 + "Settings › Developer › Integrate with 1Password CLI in the 1Password app."
         case .commandFailed(let message):
             message.isEmpty ? "1Password CLI failed." : message
-        case .emptyValue(let field):
+        case .missingField(let field):
             "This item has no \(field.displayName.lowercased())."
+        case .emptyField(let label):
+            "“\(label)” is empty."
         case .timedOut:
             "1Password did not respond in time (was the unlock prompt dismissed?)."
         }
@@ -128,6 +193,9 @@ public enum OnePasswordError: Error, Equatable, LocalizedError {
 /// Talks to 1Password through the official `op` CLI using desktop-app integration, so
 /// unlocking happens via 1Password's own Touch ID / password prompt and no credentials
 /// are ever handled or stored by Stash.
+///
+/// Field IDs vary between items (imports, custom fields, non-Login categories), so fields
+/// are always located from the item's field list rather than assumed.
 ///
 /// Contract:
 /// - Secrets travel only over the subprocess's stdout pipe, never argv or disk.
@@ -157,50 +225,40 @@ public struct OnePasswordClient: Sendable {
             .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
 
-    /// Fetches one field's value.
-    ///
-    /// Field IDs vary between items (imports, custom fields, non-Login categories), so the
-    /// item's field list is read first without `--reveal` and the field is chosen by the
-    /// `purpose` 1Password assigns (falling back to type and label). Usernames come straight
-    /// from that list; the password is then read on its own by field ID, so no other
-    /// concealed field is ever revealed.
-    public func value(of field: OPField, for item: OPItem) async throws -> String {
-        let fields = try await self.fields(of: item)
-        let value: String
-        switch field {
-        case .username:
-            value = Self.usernameField(in: fields)?.value ?? ""
-        case .password:
-            guard let target = Self.passwordField(in: fields) else { throw OnePasswordError.emptyValue(field) }
-            let data = try await run(["read", "--no-newline", try Self.reference(to: target, in: item)])
-            value = String(data: data, encoding: .utf8) ?? ""
-        case .oneTimePassword:
-            guard fields.contains(where: { $0.type == "OTP" }) else { throw OnePasswordError.emptyValue(field) }
-            let data = try await run(["item", "get", item.id, "--vault", item.vault.id, "--otp"])
-            value = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        }
-        guard !value.isEmpty else { throw OnePasswordError.emptyValue(field) }
-        return value
-    }
-
-    /// Field metadata for `item`. Concealed values may or may not be present depending on the
-    /// `op` version; they are never read from here.
-    func fields(of item: OPItem) async throws -> [OPItemField] {
+    /// Every field of `item`, in 1Password's order. Read without `--reveal`; secret values are
+    /// never taken from here.
+    public func fields(of item: OPItem) async throws -> [OPItemField] {
         let data = try await run(["item", "get", item.id, "--vault", item.vault.id, "--format=json"])
         return try JSONDecoder().decode(OPItemDetails.self, from: data).fields
     }
 
-    static func usernameField(in fields: [OPItemField]) -> OPItemField? {
-        let labels: Set<String> = ["username", "user name", "user", "email", "e-mail", "login"]
-        return fields.first { $0.purpose == "USERNAME" }
-            ?? fields.first { $0.type != "CONCEALED" && labels.contains($0.label?.lowercased() ?? "") }
-            ?? fields.first { $0.type == "EMAIL" }
+    /// Reads one field. Non-secret values already in the field list are returned without
+    /// another call; secrets are read on their own by ID, so no other secret is revealed.
+    public func value(of field: OPItemField, in item: OPItem) async throws -> String {
+        let value: String
+        if !field.isSecret, let known = field.value, !known.isEmpty {
+            value = known
+        } else if field.isOneTimePassword {
+            let reference = try Self.reference(to: field, in: item) + "?attribute=otp"
+            let data = try await run(["read", "--no-newline", reference])
+            value = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        } else {
+            let data = try await run(["read", "--no-newline", try Self.reference(to: field, in: item)])
+            value = String(data: data, encoding: .utf8) ?? ""
+        }
+        guard !value.isEmpty else { throw OnePasswordError.emptyField(field.displayLabel) }
+        return value
     }
 
-    static func passwordField(in fields: [OPItemField]) -> OPItemField? {
-        fields.first { $0.purpose == "PASSWORD" }
-            ?? fields.first { $0.type == "CONCEALED" && $0.label?.lowercased() == "password" }
-            ?? fields.first { $0.type == "CONCEALED" }
+    /// Runs a quick action against an already-fetched field list.
+    public func value(of quick: OPQuickField, in item: OPItem, fields: [OPItemField]) async throws -> String {
+        guard let field = quick.resolve(in: fields) else { throw OnePasswordError.missingField(quick) }
+        return try await value(of: field, in: item)
+    }
+
+    /// Fetches the field list, then runs a quick action.
+    public func value(of quick: OPQuickField, for item: OPItem) async throws -> String {
+        try await value(of: quick, in: item, fields: fields(of: item))
     }
 
     /// `op://vault/item/[section/]field`, all by ID. The section is included when it has a

@@ -59,6 +59,9 @@ final class ClipboardController {
         store.record(text, at: .now)
     }
 
+    /// Current pasteboard generation; changes on every write by any app.
+    var changeCount: Int { pasteboard.changeCount }
+
     /// Writes plain text. The poller then records it like any other copy, which promotes it
     /// to the top of history (or leaves it alone if pinned).
     func copy(_ text: String) {
