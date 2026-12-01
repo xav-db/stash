@@ -160,6 +160,12 @@ public enum OPQuickField: String, CaseIterable, Sendable {
         }
     }
 
+    /// The actions an item with `fields` supports: those whose field exists and isn't known
+    /// to be empty, in ``allCases`` order.
+    public static func available(in fields: [OPItemField]) -> [OPQuickField] {
+        allCases.filter { $0.resolve(in: fields)?.isListable == true }
+    }
+
     /// Picks the field this action means in `fields`, preferring 1Password's own `purpose`.
     public func resolve(in fields: [OPItemField]) -> OPItemField? {
         switch self {

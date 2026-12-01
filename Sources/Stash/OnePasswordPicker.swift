@@ -87,6 +87,18 @@ final class OnePasswordPickerModel: PickerModel {
         return fields.filter(\.isListable)
     }
 
+    /// Quick actions the selected item supports, or `nil` while its fields are still unknown.
+    var availableQuickFields: [OPQuickField]? {
+        guard let item = selected, case .loaded(let fields) = fieldsByItem[item.id] else { return nil }
+        return OPQuickField.available(in: fields)
+    }
+
+    /// ⏎ pastes the password, or opens the field list for items known to have none
+    /// (Secure Notes, API credentials, …).
+    var returnOpensFields: Bool {
+        availableQuickFields.map { !$0.contains(.password) } ?? false
+    }
+
     var selectedField: OPItemField? {
         guard pane == .fields, let fields = selectedFields else { return nil }
         return fieldCursor.index.map { fields[$0] }
@@ -279,7 +291,17 @@ final class OnePasswordPickerModel: PickerModel {
     func choose(row: Int) {
         guard cursor.select(row) else { return }
         selectionMayHaveChanged()
-        fetch(.quick(.password), paste: true)
+        returnOpensFields ? enterFields() : fetch(.quick(.password), paste: true)
+    }
+
+    /// Moves keyboard focus to the selected item's field list, loading it if needed.
+    private func enterFields() {
+        guard let item = selected else { return }
+        pane = .fields
+        guard fieldsByItem[item.id] == nil || fieldsByItem[item.id]?.isFailed == true else { return }
+        fieldsByItem[item.id] = nil
+        fieldsTask?.cancel()
+        fieldsTask = Task { _ = try? await fields(for: item) }
     }
 
     func select(row: Int) {
@@ -327,18 +349,13 @@ final class OnePasswordPickerModel: PickerModel {
                 return true
             }
             if event.isReturn, modifiers.subtracting(.shift).isEmpty {
-                fetch(.quick(.password), paste: paste)
+                returnOpensFields ? enterFields() : fetch(.quick(.password), paste: paste)
                 return true
             }
             let intoFields =
                 isTab && modifiers.isEmpty || event.keyCode == KeyCode.rightArrow && modifiers.isEmpty && query.isEmpty
-            if intoFields, let item = selected {
-                pane = .fields
-                if fieldsByItem[item.id] == nil || fieldsByItem[item.id]?.isFailed == true {
-                    fieldsByItem[item.id] = nil
-                    fieldsTask?.cancel()
-                    fieldsTask = Task { _ = try? await fields(for: item) }
-                }
+            if intoFields {
+                enterFields()
                 return true
             }
         }
@@ -418,11 +435,13 @@ struct OnePasswordPickerView: View {
     private var hints: [KeyHint] {
         switch model.pane {
         case .items:
-            [
-                KeyHint(keys: "⏎", label: "password"), KeyHint(keys: "⌘U", label: "username"),
-                KeyHint(keys: "⌘O", label: "code"), KeyHint(keys: "⇥", label: "all fields"),
-                KeyHint(keys: "⇧", label: "copy only"), KeyHint(keys: "⌘R", label: "refresh"),
-            ]
+            // Only advertise actions the selected item supports (all of them until known).
+            (model.returnOpensFields ? [KeyHint(keys: "⏎", label: "fields")] : [])
+                + (model.availableQuickFields ?? OPQuickField.allCases).map { KeyHint(keys: $0.keys, label: $0.hint) }
+                + [
+                    KeyHint(keys: "⇥", label: "all fields"), KeyHint(keys: "⇧", label: "copy only"),
+                    KeyHint(keys: "⌘R", label: "refresh"),
+                ]
         case .fields:
             [
                 KeyHint(keys: "↑↓", label: "choose field"), KeyHint(keys: "⏎", label: "paste"),
@@ -489,13 +508,21 @@ private struct ItemDetail: View {
                     .textSelection(.enabled)
             }
 
-            HStack(spacing: 8) {
-                action(.password, symbol: "key.fill").buttonStyle(.glassProminent)
-                action(.username, symbol: "person.fill").buttonStyle(.glass)
-                action(.oneTimePassword, symbol: "clock.badge.checkmark").buttonStyle(.glass)
+            // Only the actions this item supports; none until its fields are known.
+            if let available = model.availableQuickFields, let primary = available.first {
+                HStack(spacing: 8) {
+                    ForEach(available, id: \.self) { quick in
+                        if quick == primary {
+                            action(quick).buttonStyle(.glassProminent)
+                        } else {
+                            action(quick).buttonStyle(.glass)
+                        }
+                    }
+                }
+                .controlSize(.large)
+                .disabled(model.fetching != nil)
+                .transition(.opacity)
             }
-            .controlSize(.large)
-            .disabled(model.fetching != nil)
         }
         .padding(20)
     }
@@ -531,13 +558,13 @@ private struct ItemDetail: View {
         }
     }
 
-    private func action(_ quick: OPQuickField, symbol: String) -> some View {
+    private func action(_ quick: OPQuickField) -> some View {
         Button {
             model.fetch(.quick(quick), paste: true)
         } label: {
-            Label(quick == .oneTimePassword ? "Code" : quick.displayName, systemImage: symbol)
+            Label(quick == .oneTimePassword ? "Code" : quick.displayName, systemImage: quick.symbol)
         }
-        .help(quick.displayName)
+        .help("\(quick.displayName) (\(quick.keys))")
     }
 
     private var status: (text: String, symbol: String, isError: Bool)? {
@@ -561,6 +588,32 @@ private struct FieldRow: Identifiable {
         let value = (field.value ?? "").split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
         let section = field.section?.label.flatMap { $0.isEmpty ? nil : $0 }
         return [section, String(value.prefix(120))].compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
+extension OPQuickField {
+    var keys: String {
+        switch self {
+        case .password: "⏎"
+        case .username: "⌘U"
+        case .oneTimePassword: "⌘O"
+        }
+    }
+
+    var hint: String {
+        switch self {
+        case .password: "password"
+        case .username: "username"
+        case .oneTimePassword: "code"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .password: "key.fill"
+        case .username: "person.fill"
+        case .oneTimePassword: "clock.badge.checkmark"
+        }
     }
 }
 

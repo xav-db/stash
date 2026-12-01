@@ -195,6 +195,21 @@ private func client(_ runner: FakeRunner) -> OnePasswordClient {
         #expect(OPQuickField.allCases.allSatisfy { $0.resolve(in: []) == nil })
     }
 
+    @Test func availableActionsFollowTheItemsFields() {
+        let login = [
+            OPItemField(id: "u", type: "STRING", purpose: "USERNAME", value: "me"),
+            OPItemField(id: "p", type: "CONCEALED", purpose: "PASSWORD"),
+            OPItemField(id: "t", type: "OTP"),
+        ]
+        #expect(OPQuickField.available(in: login) == [.password, .username, .oneTimePassword])
+        // A Secure Note: notes only.
+        #expect(OPQuickField.available(in: [OPItemField(id: "n", type: "STRING", purpose: "NOTES")]).isEmpty)
+        #expect(OPQuickField.available(in: []).isEmpty)
+        // Present but known empty counts as unavailable.
+        let emptyUsername = [OPItemField(id: "u", type: "STRING", purpose: "USERNAME", value: "")] + login.dropFirst()
+        #expect(OPQuickField.available(in: emptyUsername) == [.password, .oneTimePassword])
+    }
+
     @Test func concealedFieldIsNeverUsedAsUsername() {
         let fields = [OPItemField(id: "x", type: "CONCEALED", label: "username", value: "secret")]
         #expect(OPQuickField.username.resolve(in: fields) == nil)
