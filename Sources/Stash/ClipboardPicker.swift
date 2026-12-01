@@ -139,24 +139,16 @@ struct ClipboardPickerView: View {
     private enum Field { case search, label }
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
-            Divider()
-            list
+        PickerScaffold(hints: hints) {
+            searchField
+        } results: {
+            results
+        } detail: {
             if let entry = model.selected {
-                Divider()
-                Text(entry.text.prefix(600))
-                    .font(.system(.caption, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(4)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
+                EntryDetail(entry: entry)
+            } else {
+                Color.clear
             }
-            Divider()
-            footer
         }
         .onChange(of: model.focusRequest) { focus = .search }
         .onChange(of: model.mode) { _, mode in
@@ -165,69 +157,54 @@ struct ClipboardPickerView: View {
         .onAppear { focus = .search }
     }
 
-    @ViewBuilder private var header: some View {
+    @ViewBuilder private var searchField: some View {
         if case .renaming = model.mode {
-            HStack {
-                Image(systemName: "pin.fill").foregroundStyle(.orange)
-                TextField("Label for this pin (blank to clear)", text: labelDraft)
-                    .textFieldStyle(.plain)
-                    .font(.title3)
-                    .focused($focus, equals: .label)
-            }
+            Image(systemName: "pin.fill").foregroundStyle(.orange)
+            TextField("Name this pin (leave blank to clear)", text: labelDraft)
+                .textFieldStyle(.plain)
+                .focused($focus, equals: .label)
         } else {
-            HStack {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Search clipboard", text: $model.query)
-                    .textFieldStyle(.plain)
-                    .font(.title3)
-                    .focused($focus, equals: .search)
-                if model.clipboard.isPaused {
-                    Text("Paused").font(.caption).foregroundStyle(.orange)
-                }
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField("Search clipboard", text: $model.query)
+                .textFieldStyle(.plain)
+                .focused($focus, equals: .search)
+            if model.clipboard.isPaused {
+                Badge(text: "Paused", symbol: "pause.fill", tint: .orange)
             }
         }
     }
 
-    @ViewBuilder private var list: some View {
+    @ViewBuilder private var results: some View {
         if model.entries.isEmpty {
-            Text(model.query.isEmpty ? "Nothing copied yet" : "No matches")
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if model.query.isEmpty {
+                ContentUnavailableView(
+                    "Nothing copied yet", systemImage: "doc.on.clipboard",
+                    description: Text("Copy something and it shows up here."))
+            } else {
+                ContentUnavailableView.search(text: model.query)
+            }
         } else {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(spacing: 2) {
-                        ForEach(Array(model.entries.enumerated()), id: \.element.id) { row, entry in
-                            EntryRow(entry: entry, row: row, isSelected: row == model.cursor.index)
-                                .id(entry.id)
-                                .contentShape(Rectangle())
-                                .onTapGesture(count: 2) { model.choose(row: row, paste: true) }
-                                .onTapGesture { model.select(row: row) }
-                        }
-                    }
-                    .padding(6)
-                }
-                .onChange(of: model.cursor.index) { _, index in
-                    guard let index, model.entries.indices.contains(index) else { return }
-                    proxy.scrollTo(model.entries[index].id)
-                }
+            ResultList(
+                items: model.entries, selectedIndex: model.cursor.index,
+                onSelect: { model.select(row: $0) }, onChoose: { model.choose(row: $0, paste: true) }
+            ) { entry, row, _ in
+                let presentation = EntryPresentation(entry)
+                ResultRow(
+                    symbol: presentation.symbol, tint: presentation.tint, title: presentation.title,
+                    subtitle: presentation.subtitle, accessory: row < 9 ? "⌘\(row + 1)" : nil)
             }
         }
     }
 
-    private var footer: some View {
-        let hints =
-            if case .renaming = model.mode {
-                "⏎ save label   esc cancel"
-            } else {
-                "⏎ paste   ⇧⏎ copy   ⌘P pin/unpin   ⌘R label   ⌥⌘↑↓ reorder   ⌘⌫ delete"
-            }
-        return Text(hints)
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 7)
+    private var hints: [KeyHint] {
+        if case .renaming = model.mode {
+            return [KeyHint(keys: "⏎", label: "save name"), KeyHint(keys: "esc", label: "cancel")]
+        }
+        return [
+            KeyHint(keys: "⏎", label: "paste"), KeyHint(keys: "⇧⏎", label: "copy"),
+            KeyHint(keys: "⌘P", label: "pin"), KeyHint(keys: "⌘R", label: "name"),
+            KeyHint(keys: "⌥⌘↑↓", label: "reorder"), KeyHint(keys: "⌘⌫", label: "delete"),
+        ]
     }
 
     private var labelDraft: Binding<String> {
@@ -241,59 +218,81 @@ struct ClipboardPickerView: View {
     }
 }
 
-private struct EntryRow: View {
+/// How an entry is labelled in the list and detail pane.
+private struct EntryPresentation {
+    let symbol: String
+    let tint: Color
+    let title: String
+    let subtitle: String?
+    let url: URL?
+
+    init(_ entry: Entry) {
+        let head = entry.text.prefix(4000)
+        let trimmed = head.trimmingCharacters(in: .whitespacesAndNewlines)
+        url =
+            (trimmed.hasPrefix("https://") || trimmed.hasPrefix("http://")) && !trimmed.contains(where: \.isWhitespace)
+            ? URL(string: trimmed) : nil
+        let firstLine =
+            head.split(whereSeparator: \.isNewline).first { !$0.allSatisfy(\.isWhitespace) }
+            .map { String($0.trimmingCharacters(in: .whitespaces).prefix(300)) } ?? ""
+        let urlTitle = url.flatMap(\.host)
+        switch entry {
+        case .pin(let pin):
+            symbol = "pin.fill"
+            tint = .orange
+            title = pin.label ?? urlTitle ?? firstLine
+            subtitle = firstLine
+        case .history(let item):
+            symbol = url == nil ? "text.alignleft" : "link"
+            tint = url == nil ? .gray : .blue
+            title = urlTitle ?? firstLine
+            subtitle =
+                url == nil
+                ? item.copiedAt.formatted(.relative(presentation: .named))
+                : firstLine
+        }
+    }
+}
+
+private struct EntryDetail: View {
     let entry: Entry
-    let row: Int
-    let isSelected: Bool
 
     var body: some View {
-        HStack(spacing: 10) {
-            icon.frame(width: 18)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title).lineLimit(1).truncationMode(.middle)
-                if let subtitle {
-                    Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+        let presentation = EntryPresentation(entry)
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 8) {
+                switch entry {
+                case .pin: Badge(text: "Pinned", symbol: "pin.fill", tint: .orange)
+                case .history(let item):
+                    Badge(
+                        text: presentation.url == nil ? "Text" : "Link", symbol: presentation.symbol,
+                        tint: presentation.tint)
+                    Text(item.copiedAt.formatted(.relative(presentation: .named)))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
                 }
+                Spacer()
             }
-            Spacer(minLength: 8)
-            if row < 9 {
-                Text("⌘\(row + 1)").font(.caption.monospacedDigit()).foregroundStyle(.tertiary)
+            if case .pin(let pin) = entry, let label = pin.label {
+                Text(label).font(.system(size: 18, weight: .semibold))
             }
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background(
-            RoundedRectangle(cornerRadius: 6).fill(isSelected ? Color.accentColor.opacity(0.28) : .clear))
-    }
-
-    private var icon: some View {
-        let trimmed = entry.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let isURL = trimmed.hasPrefix("https://") || trimmed.hasPrefix("http://")
-        let (symbol, color): (String, Color) =
-            switch entry {
-            case .pin: ("pin.fill", .orange)
-            case .history: (isURL ? "link" : "doc.plaintext", .secondary)
+            ScrollView {
+                Text(entry.text.prefix(20_000))
+                    .font(.system(size: 12.5, design: .monospaced))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
             }
-        return Image(systemName: symbol).foregroundStyle(color)
-    }
-
-    private var title: String {
-        switch entry {
-        case .pin(let pin): pin.label ?? Self.firstLine(pin.text)
-        case .history(let item): Self.firstLine(item.text)
+            .scrollIndicators(.automatic)
+            Text(stats)
+                .font(.system(size: 11))
+                .foregroundStyle(.tertiary)
         }
+        .padding(20)
     }
 
-    private var subtitle: String? {
-        switch entry {
-        case .pin(let pin): pin.label.map { _ in Self.firstLine(pin.text) }
-        case .history(let item): item.copiedAt.formatted(.relative(presentation: .named))
-        }
-    }
-
-    /// First non-empty line, capped so huge single-line values stay cheap to lay out.
-    private static func firstLine(_ text: String) -> String {
-        let line = text.prefix(4000).split(whereSeparator: \.isNewline).first { !$0.allSatisfy(\.isWhitespace) } ?? ""
-        return String(line.trimmingCharacters(in: .whitespaces).prefix(300))
+    private var stats: String {
+        let characters = entry.text.count
+        let lines = entry.text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).count
+        return "\(characters.formatted()) characters · \(lines.formatted()) \(lines == 1 ? "line" : "lines")"
     }
 }

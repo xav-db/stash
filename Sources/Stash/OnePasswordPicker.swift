@@ -148,115 +148,146 @@ struct OnePasswordPickerView: View {
     @FocusState private var searchFocused: Bool
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Image(systemName: "key.fill").foregroundStyle(.blue)
-                TextField("Search 1Password", text: $model.query)
-                    .textFieldStyle(.plain)
-                    .font(.title3)
-                    .focused($searchFocused)
-                if model.isRefreshing || model.fetching != nil {
-                    ProgressView().controlSize(.small)
-                }
+        PickerScaffold(hints: hints) {
+            SymbolTile(symbol: "key.fill", tint: .blue, size: 28)
+            TextField("Search 1Password", text: $model.query)
+                .textFieldStyle(.plain)
+                .focused($searchFocused)
+            if model.isRefreshing || model.fetching != nil {
+                ProgressView().controlSize(.small)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-            Divider()
-            content
-            if let status {
-                Divider()
-                Text(status)
-                    .font(.caption)
-                    .foregroundStyle(model.fetching == nil ? .red : .secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 7)
+        } results: {
+            results
+        } detail: {
+            if let item = model.selected {
+                ItemDetail(item: item, model: model)
+            } else {
+                Color.clear
             }
-            Divider()
-            Text("⏎ password   ⌘U username   ⌘O one-time code   ⇧ copy only   ⌘R refresh")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 7)
         }
         .onChange(of: model.focusRequest) { searchFocused = true }
         .onAppear { searchFocused = true }
     }
 
-    private var status: String? {
-        model.fetching.map { "Fetching \($0.displayName.lowercased()) from 1Password…" } ?? model.message
+    private var hints: [KeyHint] {
+        [
+            KeyHint(keys: "⏎", label: "password"), KeyHint(keys: "⌘U", label: "username"),
+            KeyHint(keys: "⌘O", label: "one-time code"), KeyHint(keys: "⇧", label: "copy only"),
+            KeyHint(keys: "⌘R", label: "refresh"),
+        ]
     }
 
-    @ViewBuilder private var content: some View {
+    @ViewBuilder private var results: some View {
         switch model.state {
         case .loading:
-            ProgressView("Loading items…")
+            ProgressView("Loading 1Password…")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .failed(let error):
-            VStack(spacing: 8) {
-                Image(systemName: "exclamationmark.triangle").font(.title).foregroundStyle(.orange)
-                Text(error).multilineTextAlignment(.center).textSelection(.enabled)
+            ContentUnavailableView {
+                Label("1Password unavailable", systemImage: "exclamationmark.lock")
+            } description: {
+                Text(error).textSelection(.enabled)
+            } actions: {
+                Button("Try Again") { model.refresh() }.buttonStyle(.glass)
             }
-            .padding()
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .loaded where model.filtered.isEmpty:
-            Text("No matches").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+            ContentUnavailableView.search(text: model.query)
         case .loaded:
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(spacing: 2) {
-                        ForEach(Array(model.filtered.enumerated()), id: \.element.id) { row, item in
-                            ItemRow(item: item, isSelected: row == model.cursor.index)
-                                .id(item.id)
-                                .contentShape(Rectangle())
-                                .onTapGesture(count: 2) { model.choose(row: row) }
-                                .onTapGesture { model.select(row: row) }
-                        }
-                    }
-                    .padding(6)
-                }
-                .onChange(of: model.cursor.index) { _, index in
-                    guard let index, model.filtered.indices.contains(index) else { return }
-                    proxy.scrollTo(model.filtered[index].id)
-                }
+            ResultList(
+                items: model.filtered, selectedIndex: model.cursor.index,
+                onSelect: { model.select(row: $0) }, onChoose: { model.choose(row: $0) }
+            ) { item, _, _ in
+                ResultRow(
+                    symbol: item.symbol, tint: .blue, title: item.title,
+                    subtitle: [item.subtitle, item.vault.name].compactMap { $0?.isEmpty == false ? $0 : nil }
+                        .joined(separator: " · "),
+                    accessory: nil)
             }
         }
     }
 }
 
-private struct ItemRow: View {
+private struct ItemDetail: View {
     let item: OPItem
-    let isSelected: Bool
+    let model: OnePasswordPickerModel
 
     var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: symbol).foregroundStyle(.secondary).frame(width: 18)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(item.title).lineLimit(1)
-                Text(
-                    [item.subtitle, item.vault.name].compactMap { $0?.isEmpty == false ? $0 : nil }.joined(
-                        separator: " · ")
-                )
-                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(spacing: 14) {
+                SymbolTile(symbol: item.symbol, tint: .blue, size: 48)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(item.title).font(.system(size: 18, weight: .semibold)).lineLimit(2)
+                    Label(item.vault.name, systemImage: "lock.rectangle.stack")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
             }
+
+            VStack(alignment: .leading, spacing: 10) {
+                if let subtitle = item.subtitle, !subtitle.isEmpty {
+                    field("person", subtitle)
+                }
+                ForEach(item.urls.prefix(3), id: \.href) { link in
+                    field("globe", URL(string: link.href)?.host ?? link.href)
+                }
+            }
+
             Spacer(minLength: 0)
+
+            if let status {
+                Label(status.text, systemImage: status.symbol)
+                    .font(.system(size: 12))
+                    .foregroundStyle(status.isError ? .red : .secondary)
+                    .lineLimit(3)
+                    .textSelection(.enabled)
+            }
+
+            HStack(spacing: 8) {
+                action(.password, keys: "⏎", symbol: "key.fill").buttonStyle(.glassProminent)
+                action(.username, keys: "⌘U", symbol: "person.fill").buttonStyle(.glass)
+                action(.oneTimePassword, keys: "⌘O", symbol: "clock.badge.checkmark").buttonStyle(.glass)
+            }
+            .controlSize(.large)
+            .disabled(model.fetching != nil)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background(
-            RoundedRectangle(cornerRadius: 6).fill(isSelected ? Color.accentColor.opacity(0.28) : .clear))
+        .padding(20)
     }
 
-    private var symbol: String {
-        switch item.category {
-        case "LOGIN": "person.badge.key"
-        case "PASSWORD": "key"
-        case "CREDIT_CARD": "creditcard"
+    private func field(_ symbol: String, _ value: String) -> some View {
+        Label(value, systemImage: symbol)
+            .font(.system(size: 13))
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .textSelection(.enabled)
+    }
+
+    private func action(_ field: OPField, keys: String, symbol: String) -> some View {
+        Button {
+            model.fetch(field, paste: true)
+        } label: {
+            Label(field == .oneTimePassword ? "Code" : field.displayName, systemImage: symbol)
+        }
+        .help("\(field.displayName) (\(keys))")
+    }
+
+    private var status: (text: String, symbol: String, isError: Bool)? {
+        if let field = model.fetching {
+            return ("Waiting for 1Password to unlock \(field.displayName.lowercased())…", "touchid", false)
+        }
+        return model.message.map { ($0, "exclamationmark.triangle.fill", true) }
+    }
+}
+
+extension OPItem {
+    var symbol: String {
+        switch category {
+        case "LOGIN": "person.badge.key.fill"
+        case "PASSWORD": "key.fill"
+        case "CREDIT_CARD": "creditcard.fill"
         case "SECURE_NOTE": "note.text"
-        case "API_CREDENTIAL": "terminal"
-        case "SSH_KEY": "lock.shield"
-        default: "doc"
+        case "API_CREDENTIAL": "terminal.fill"
+        case "SSH_KEY": "lock.shield.fill"
+        default: "doc.fill"
         }
     }
 }

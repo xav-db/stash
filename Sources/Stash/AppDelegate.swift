@@ -9,12 +9,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var clipboardModel = ClipboardPickerModel(clipboard: clipboard)
     private lazy var onePasswordModel = OnePasswordPickerModel(clipboard: clipboard)
     private lazy var clipboardPanel = PickerPanelController(
-        model: clipboardModel, size: NSSize(width: 640, height: 460)
+        model: clipboardModel, size: NSSize(width: 860, height: 560)
     ) { [clipboardModel] in
         ClipboardPickerView(model: clipboardModel)
     }
     private lazy var onePasswordPanel = PickerPanelController(
-        model: onePasswordModel, size: NSSize(width: 640, height: 420)
+        model: onePasswordModel, size: NSSize(width: 860, height: 560)
     ) { [onePasswordModel] in
         OnePasswordPickerView(model: onePasswordModel)
     }
