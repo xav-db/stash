@@ -1,0 +1,47 @@
+import Foundation
+
+/// UserDefaults keys and defaults. Views bind with `@AppStorage(Preferences.Key...)`.
+enum Preferences {
+    enum Key {
+        static let historyLimit = "historyLimit"
+        static let autoPaste = "autoPaste"
+        static let secretClearSeconds = "secretClearSeconds"
+        static let opPath = "opPath"
+    }
+
+    static let historyLimitRange = 10...1000
+    static let secretClearRange = 5...300
+
+    static func register() {
+        UserDefaults.standard.register(defaults: [
+            Key.historyLimit: 200,
+            Key.autoPaste: true,
+            Key.secretClearSeconds: 30,
+            Key.opPath: "",
+        ])
+    }
+
+    static var historyLimit: Int {
+        UserDefaults.standard.integer(forKey: Key.historyLimit).clamped(to: historyLimitRange)
+    }
+
+    static var autoPaste: Bool {
+        UserDefaults.standard.bool(forKey: Key.autoPaste)
+    }
+
+    static var secretClearDelay: Duration {
+        .seconds(UserDefaults.standard.integer(forKey: Key.secretClearSeconds).clamped(to: secretClearRange))
+    }
+
+    /// A user-specified `op` path, or `nil` to auto-detect.
+    static var opPath: String? {
+        let path = UserDefaults.standard.string(forKey: Key.opPath)?.trimmingCharacters(in: .whitespaces) ?? ""
+        return path.isEmpty ? nil : path
+    }
+}
+
+extension Comparable {
+    func clamped(to range: ClosedRange<Self>) -> Self {
+        min(max(self, range.lowerBound), range.upperBound)
+    }
+}

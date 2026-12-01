@@ -8,14 +8,11 @@ let package = Package(
         .executable(name: "Stash", targets: ["Stash"]),
         .library(name: "StashCore", targets: ["StashCore"]),
     ],
-    dependencies: [
-        .package(url: "https://github.com/sindresorhus/KeyboardShortcuts", exact: "2.4.0")
-    ],
     targets: [
         .target(name: "StashCore"),
         .executableTarget(
             name: "Stash",
-            dependencies: ["StashCore", "KeyboardShortcuts"]
+            dependencies: ["StashCore"]
         ),
         .testTarget(name: "StashCoreTests", dependencies: ["StashCore"]),
     ]

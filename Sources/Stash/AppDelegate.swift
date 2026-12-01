@@ -1,0 +1,170 @@
+import AppKit
+import StashCore
+import SwiftUI
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private let clipboard = ClipboardController()
+    private let hotkeys = HotkeyCenter()
+    private lazy var clipboardModel = ClipboardPickerModel(clipboard: clipboard)
+    private lazy var onePasswordModel = OnePasswordPickerModel(clipboard: clipboard)
+    private lazy var clipboardPanel = PickerPanelController(
+        model: clipboardModel, size: NSSize(width: 640, height: 460)
+    ) { [clipboardModel] in
+        ClipboardPickerView(model: clipboardModel)
+    }
+    private lazy var onePasswordPanel = PickerPanelController(
+        model: onePasswordModel, size: NSSize(width: 640, height: 420)
+    ) { [onePasswordModel] in
+        OnePasswordPickerView(model: onePasswordModel)
+    }
+    private var statusItem: NSStatusItem?
+    private var settingsWindow: NSWindow?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        Preferences.register()
+        clipboard.applyPreferences()
+        NSApp.mainMenu = Self.makeMainMenu()
+        clipboard.start()
+
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        item.button?.image = NSImage(systemSymbolName: "doc.on.clipboard", accessibilityDescription: "Stash")
+        let menu = NSMenu()
+        menu.delegate = self
+        item.menu = menu
+        statusItem = item
+
+        hotkeys.onPress(.showClipboard) { [weak self] in self?.showClipboard() }
+        hotkeys.onPress(.showOnePassword) { [weak self] in self?.showOnePassword() }
+        hotkeys.onPress(.pinClipboard) { [weak self] in self?.pinClipboard() }
+        hotkeys.start()
+    }
+
+    // MARK: Actions
+
+    @objc private func showClipboard() {
+        onePasswordPanel.dismiss(.cancel)
+        clipboardPanel.toggle()
+    }
+
+    @objc private func showOnePassword() {
+        clipboardPanel.dismiss(.cancel)
+        onePasswordPanel.toggle()
+    }
+
+    @objc private func pinClipboard() {
+        guard clipboard.pinCurrentClipboard() != nil else { return NSSound.beep() }
+        NSSound(named: "Pop")?.play()
+    }
+
+    @objc private func togglePause() {
+        clipboard.isPaused.toggle()
+    }
+
+    @objc private func clearHistory() {
+        clipboard.clearHistory()
+    }
+
+    @objc private func copyPin(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? UUID,
+            let pin = clipboard.store.pins.first(where: { $0.id == id })
+        else { return }
+        clipboard.copy(pin.text)
+    }
+
+    @objc private func grantAccessibility() {
+        Paster.requestTrust()
+    }
+
+    @objc private func showSettings() {
+        if settingsWindow == nil {
+            let window = NSWindow(
+                contentViewController: NSHostingController(
+                    rootView: SettingsView(clipboard: clipboard, hotkeys: hotkeys)))
+            window.title = "Stash Settings"
+            window.styleMask = [.titled, .closable]
+            window.isReleasedWhenClosed = false
+            window.center()
+            settingsWindow = window
+        }
+        NSApp.activate()
+        settingsWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    // MARK: Menus
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+
+        if let error = clipboard.pinFileError {
+            let item = NSMenuItem(title: "⚠︎ \(error)", action: nil, keyEquivalent: "")
+            item.isEnabled = false
+            menu.addItem(item)
+            menu.addItem(.separator())
+        }
+
+        if !hotkeys.failures.isEmpty {
+            let names = hotkeys.failures.map(\.title).sorted().joined(separator: ", ")
+            let warning = item("⚠︎ Shortcut unavailable: \(names) — change in Settings", #selector(showSettings))
+            menu.addItem(warning)
+            menu.addItem(.separator())
+        }
+        menu.addItem(item("Clipboard History", #selector(showClipboard), shortcut: .showClipboard))
+        menu.addItem(item("1Password…", #selector(showOnePassword), shortcut: .showOnePassword))
+        menu.addItem(item("Pin Current Clipboard", #selector(pinClipboard), shortcut: .pinClipboard))
+
+        let pins = clipboard.store.pins
+        if !pins.isEmpty {
+            menu.addItem(.separator())
+            let header = NSMenuItem(title: "Pins — click to copy", action: nil, keyEquivalent: "")
+            header.isEnabled = false
+            menu.addItem(header)
+            for pin in pins.prefix(15) {
+                let entry = item(String(pin.title.prefix(60)), #selector(copyPin(_:)))
+                entry.representedObject = pin.id
+                entry.toolTip = String(pin.text.prefix(500))
+                menu.addItem(entry)
+            }
+        }
+
+        menu.addItem(.separator())
+        let pause = item("Pause Recording", #selector(togglePause))
+        pause.state = clipboard.isPaused ? .on : .off
+        menu.addItem(pause)
+        menu.addItem(item("Clear History", #selector(clearHistory)))
+        menu.addItem(.separator())
+        if !Paster.isTrusted {
+            menu.addItem(item("Enable Auto-Paste (Accessibility)…", #selector(grantAccessibility)))
+        }
+        let settings = item("Settings…", #selector(showSettings))
+        settings.keyEquivalent = ","
+        menu.addItem(settings)
+        menu.addItem(
+            NSMenuItem(title: "Quit Stash", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+    }
+
+    private func item(_ title: String, _ action: Selector, shortcut: HotkeyAction? = nil) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        item.target = self
+        item.display(shortcut.flatMap(hotkeys.shortcut(for:)))
+        return item
+    }
+
+    /// An accessory app shows no menu bar, but text fields still need the Edit menu's key
+    /// equivalents (⌘X/⌘C/⌘V/⌘A/⌘Z) to work.
+    private static func makeMainMenu() -> NSMenu {
+        let main = NSMenu()
+        let editItem = NSMenuItem()
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        edit.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        edit.addItem(.separator())
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = edit
+        main.addItem(editItem)
+        return main
+    }
+}

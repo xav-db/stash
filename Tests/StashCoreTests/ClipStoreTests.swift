@@ -195,9 +195,10 @@ private let t1 = Date(timeIntervalSince1970: 1)
         store.record("standup notes", at: t0)
         store.record("other", at: t0)
 
-        #expect(store.entries(matching: "").map(\.text) == [
-            "https://zoom.us/j/1", "https://github.com/me", "other", "standup notes",
-        ])
+        #expect(
+            store.entries(matching: "").map(\.text) == [
+                "https://zoom.us/j/1", "https://github.com/me", "other", "standup notes",
+            ])
         #expect(store.entries(matching: "STANDUP").map(\.text) == ["https://zoom.us/j/1", "standup notes"])
         #expect(store.entries(matching: "zoom standup").map(\.text) == ["https://zoom.us/j/1"])
         #expect(store.entries(matching: "nope").isEmpty)
