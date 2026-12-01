@@ -29,13 +29,18 @@ public struct Shortcut: Codable, Hashable, Sendable {
     /// Human-readable key name captured when recorded, e.g. "V", "F5", "Space".
     public let key: String
 
-    /// kVK_ANSI_A, Z, X, C, V: the standard editing shortcuts when used with ⌘ alone.
+    /// kVK_ANSI_A, Z, X, C, V: the standard editing keys by physical position…
     static let reservedCommandKeys: Set<UInt32> = [0, 6, 7, 8, 9]
+    /// …and by the letter they type on the user's layout (Dvorak, AZERTY, …).
+    static let reservedCommandLetters: Set<String> = ["A", "C", "V", "X", "Z"]
 
     public init?(keyCode: UInt32, modifiers: Modifiers, key: String) {
-        guard !modifiers.isDisjoint(with: [.command, .control]), !key.isEmpty,
-            !(modifiers == [.command] && Self.reservedCommandKeys.contains(keyCode))
-        else { return nil }
+        let isReservedEditingKey =
+            modifiers == [.command]
+            && (Self.reservedCommandKeys.contains(keyCode) || Self.reservedCommandLetters.contains(key.uppercased()))
+        guard !modifiers.isDisjoint(with: [.command, .control]), !key.isEmpty, !isReservedEditingKey else {
+            return nil
+        }
         self.keyCode = keyCode
         self.modifiers = modifiers
         self.key = key
@@ -53,6 +58,17 @@ public struct Shortcut: Codable, Hashable, Sendable {
                     debugDescription: "Shortcut needs ⌘ or ⌃, a key, and can't be a standard editing shortcut"))
         }
         self = shortcut
+    }
+
+    /// Two shortcuts are the same when they are the same physical combination; `key` is only
+    /// a display name and can differ for the same key (e.g. after a layout switch).
+    public static func == (lhs: Shortcut, rhs: Shortcut) -> Bool {
+        lhs.keyCode == rhs.keyCode && lhs.modifiers == rhs.modifiers
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(keyCode)
+        hasher.combine(modifiers)
     }
 
     /// Standard macOS ordering: ⌃⌥⇧⌘ then the key.

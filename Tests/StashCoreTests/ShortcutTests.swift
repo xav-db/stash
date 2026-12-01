@@ -20,6 +20,22 @@ import Testing
         #expect(Shortcut(keyCode: keyCode, modifiers: [.control], key: "K") != nil)
     }
 
+    @Test(arguments: ["v", "C", "x", "A", "z"])
+    func rejectsBareCommandEditingLettersOnOtherLayouts(letter: String) {
+        // e.g. Dvorak: the physical key at kVK_ANSI_K types "v".
+        #expect(Shortcut(keyCode: 40, modifiers: [.command], key: letter) == nil)
+        #expect(Shortcut(keyCode: 40, modifiers: [.command, .option], key: letter) != nil)
+    }
+
+    @Test func equalityIgnoresDisplayName() throws {
+        let a = try #require(Shortcut(keyCode: 9, modifiers: [.command, .option], key: "V"))
+        let b = try #require(Shortcut(keyCode: 9, modifiers: [.command, .option], key: "Ü"))
+        let c = try #require(Shortcut(keyCode: 9, modifiers: [.command, .control], key: "V"))
+        #expect(a == b)
+        #expect(Set([a, b]).count == 1)
+        #expect(a != c)
+    }
+
     @Test func allowsOtherBareCommandKeys() {
         #expect(Shortcut(keyCode: 40, modifiers: [.command], key: "K") != nil)
     }

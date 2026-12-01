@@ -19,10 +19,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         OnePasswordPickerView(model: onePasswordModel)
     }
     private var statusItem: NSStatusItem?
+    private var terminationSignal: (any DispatchSourceSignal)?
     private var settingsWindow: NSWindow?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Preferences.register()
+        // Route SIGTERM (pkill, logout, the install script) through normal termination so a
+        // pending 1Password secret is still cleared from the clipboard.
+        signal(SIGTERM, SIG_IGN)
+        let terminationSignal = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+        terminationSignal.setEventHandler { MainActor.assumeIsolated { NSApp.terminate(nil) } }
+        terminationSignal.resume()
+        self.terminationSignal = terminationSignal
         clipboard.applyPreferences()
         NSApp.mainMenu = Self.makeMainMenu()
         clipboard.start()

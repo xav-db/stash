@@ -40,6 +40,10 @@ final class PickerPanelController: NSObject, NSWindowDelegate {
     private var keyMonitor: Any?
     private var previousApp: NSRunningApplication?
     private var didRequestAccessibility = false
+    /// Set when the user activates another app while the panel is open (unlock prompts from
+    /// 1Password or system authentication agents don't count).
+    private var switchedAway = false
+    private var activationObserver: (any NSObjectProtocol)?
 
     var isVisible: Bool { panel.isVisible }
 
@@ -76,8 +80,20 @@ final class PickerPanelController: NSObject, NSWindowDelegate {
     func show(returnTo: NSRunningApplication? = nil) {
         guard !isVisible else { return }
         let frontmost = NSWorkspace.shared.frontmostApplication
-        previousApp =
-            returnTo ?? (frontmost?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? nil : frontmost)
+        let stashIsFrontmost = frontmost?.processIdentifier == ProcessInfo.processInfo.processIdentifier
+        // A hand-off target is only trustworthy while Stash still has focus; if the user
+        // moved to another app meanwhile, that app is the real target.
+        previousApp = stashIsFrontmost ? returnTo : frontmost
+        switchedAway = false
+        activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] notification in
+            let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            let isUserSwitch = app.map(Self.isUserSwitch) ?? false
+            MainActor.assumeIsolated {
+                if isUserSwitch { self?.switchedAway = true }
+            }
+        }
 
         model.willShow()
         position()
@@ -143,6 +159,8 @@ final class PickerPanelController: NSObject, NSWindowDelegate {
     private func close() {
         keyMonitor.map(NSEvent.removeMonitor)
         keyMonitor = nil
+        activationObserver.map(NSWorkspace.shared.notificationCenter.removeObserver)
+        activationObserver = nil
         previousApp = nil
         panel.orderOut(nil)
         model.didDismiss()
@@ -155,16 +173,28 @@ final class PickerPanelController: NSObject, NSWindowDelegate {
         dismiss(.cancel)
     }
 
-    /// The model finished background work. If focus left the panel meanwhile, take it back
-    /// when Stash is still the active app (an unlock prompt came and went), otherwise the
-    /// user moved on, so close.
+    /// The model finished background work while the panel had lost focus. If only an unlock
+    /// prompt took focus, bring the panel back (so results or errors are visible); if the user
+    /// switched to another app or is working in another Stash window, close instead.
     private func settle() {
         guard isVisible, !panel.isKeyWindow, !model.keepsOpenWhenInactive else { return }
-        guard NSApp.isActive else {
+        let otherStashWindowIsKey = NSApp.keyWindow.map { $0 !== panel } ?? false
+        guard !switchedAway, !otherStashWindowIsKey else {
             previousApp = nil
             return dismiss(.cancel)
         }
+        NSApp.activate()
         panel.makeKeyAndOrderFront(nil)
+    }
+
+    /// Regular apps other than Stash and 1Password; prompts from 1Password and background
+    /// authentication agents are expected while the panel waits on an unlock.
+    nonisolated private static func isUserSwitch(_ app: NSRunningApplication) -> Bool {
+        let bundleID = app.bundleIdentifier ?? ""
+        return app.activationPolicy == .regular
+            && app.processIdentifier != ProcessInfo.processInfo.processIdentifier
+            && !bundleID.hasPrefix("com.1password")
+            && bundleID != "com.agilebits.onepassword7"
     }
 
     private func position() {
@@ -186,7 +216,11 @@ enum KeyCode {
     static let upArrow: UInt16 = 126
     static let downArrow: UInt16 = 125
     /// Digit row 1–9 (kVK_ANSI_1…9) by physical position, so ⌘1–9 works on any layout.
-    static let digitRow: [UInt16: Int] = [18: 1, 19: 2, 20: 3, 21: 4, 23: 5, 22: 6, 26: 7, 28: 8, 25: 9]
+    /// Keypad 1–9 work too.
+    static let digitRow: [UInt16: Int] = [
+        18: 1, 19: 2, 20: 3, 21: 4, 23: 5, 22: 6, 26: 7, 28: 8, 25: 9,
+        83: 1, 84: 2, 85: 3, 86: 4, 87: 5, 88: 6, 89: 7, 91: 8, 92: 9,
+    ]
 }
 
 extension NSEvent {

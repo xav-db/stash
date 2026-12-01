@@ -50,11 +50,25 @@ public struct OPItem: Decodable, Hashable, Identifiable, Sendable {
 
 /// A field from `op item get --format=json`.
 struct OPItemField: Decodable, Equatable, Sendable {
+    struct Section: Decodable, Equatable, Sendable {
+        let id: String
+    }
+
     let id: String
     let type: String
     let purpose: String?
     let label: String?
     let value: String?
+    let section: Section?
+
+    init(id: String, type: String, purpose: String?, label: String?, value: String?, section: Section? = nil) {
+        self.id = id
+        self.type = type
+        self.purpose = purpose
+        self.label = label
+        self.value = value
+        self.section = section
+    }
 }
 
 struct OPItemDetails: Decodable, Sendable {
@@ -158,10 +172,7 @@ public struct OnePasswordClient: Sendable {
             value = Self.usernameField(in: fields)?.value ?? ""
         case .password:
             guard let target = Self.passwordField(in: fields) else { throw OnePasswordError.emptyValue(field) }
-            guard Self.isSafeReferenceComponent(target.id) else {
-                throw OnePasswordError.commandFailed("Unsupported password field ID “\(target.id)”.")
-            }
-            let data = try await run(["read", "--no-newline", "op://\(item.vault.id)/\(item.id)/\(target.id)"])
+            let data = try await run(["read", "--no-newline", try Self.reference(to: target, in: item)])
             value = String(data: data, encoding: .utf8) ?? ""
         case .oneTimePassword:
             guard fields.contains(where: { $0.type == "OTP" }) else { throw OnePasswordError.emptyValue(field) }
@@ -190,6 +201,17 @@ public struct OnePasswordClient: Sendable {
         fields.first { $0.purpose == "PASSWORD" }
             ?? fields.first { $0.type == "CONCEALED" && $0.label?.lowercased() == "password" }
             ?? fields.first { $0.type == "CONCEALED" }
+    }
+
+    /// `op://vault/item/[section/]field`, all by ID. The section is included when it has a
+    /// usable ID, since a field inside a custom section may not resolve without it.
+    static func reference(to field: OPItemField, in item: OPItem) throws -> String {
+        let section = field.section.map(\.id).flatMap { isSafeReferenceComponent($0) ? $0 : nil }
+        let components = [item.vault.id, item.id] + (section.map { [$0] } ?? []) + [field.id]
+        guard components.allSatisfy(isSafeReferenceComponent) else {
+            throw OnePasswordError.commandFailed("Unsupported 1Password field ID “\(field.id)”.")
+        }
+        return "op://" + components.joined(separator: "/")
     }
 
     /// Generated vault/item/field IDs are alphanumeric; anything else could change the

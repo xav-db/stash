@@ -109,6 +109,20 @@ private func client(_ runner: FakeRunner) -> OnePasswordClient {
         #expect(try await client(.item(importedJSON)).value(of: .username, for: item) == "me@example.com")
     }
 
+    @Test func sectionedPasswordFieldIncludesSection() async throws {
+        let json = #"{"fields":[{"id":"abc333","type":"CONCEALED","label":"password","section":{"id":"sec9"}}]}"#
+        let runner = FakeRunner.item(json, value: "s3cret")
+        #expect(try await client(runner).value(of: .password, for: item) == "s3cret")
+        #expect(runner.calls.last == ["read", "--no-newline", "op://vault456/item123/sec9/abc333"])
+    }
+
+    @Test func unusableSectionIDIsOmitted() throws {
+        let field = OPItemField(
+            id: "password", type: "CONCEALED", purpose: "PASSWORD", label: nil, value: nil,
+            section: .init(id: "add more"))
+        #expect(try OnePasswordClient.reference(to: field, in: item) == "op://vault456/item123/password")
+    }
+
     @Test func passwordFallsBackToFirstConcealedField() async throws {
         let json = #"{"fields":[{"id":"cred","type":"CONCEALED","label":"credential"}]}"#
         let runner = FakeRunner.item(json, value: "token")
@@ -290,12 +304,23 @@ private func client(_ runner: FakeRunner) -> OnePasswordClient {
         #expect(ContinuousClock.now - start < .seconds(10))
     }
 
-    @Test func alreadyCancelledTaskNeverLaunches() async {
+    @Test func alreadyCancelledTaskNeverLaunches() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "stash-launch-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let marker = directory.appending(path: "launched")
         let task = Task {
             withUnsafeCurrentTask { $0?.cancel() }
-            return try await runner.run(URL(filePath: "/usr/bin/touch"), arguments: ["/nonexistent-dir/x"])
+            return try await runner.run(URL(filePath: "/usr/bin/touch"), arguments: [marker.path])
         }
         await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(!FileManager.default.fileExists(atPath: marker.path))
+    }
+
+    @Test func fastExitIsNotMistakenForTimeout() async throws {
+        // Generous timeout vs. an instant exit: must return the real status.
+        let output = try await ProcessRunner(timeout: .seconds(5)).run(URL(filePath: "/usr/bin/true"), arguments: [])
+        #expect(output.status == 0)
     }
 
     @Test func launchFailureThrows() async {

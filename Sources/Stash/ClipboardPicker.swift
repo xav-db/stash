@@ -40,6 +40,8 @@ final class ClipboardPickerModel: PickerModel {
     }
 
     func didDismiss() {
+        // Closing mid-rename by any route (click away, hotkey, switch picker) cancels it.
+        undoCreatedPin()
         mode = .browsing
     }
 
@@ -59,16 +61,14 @@ final class ClipboardPickerModel: PickerModel {
     }
 
     func handleKey(_ event: NSEvent) -> Bool {
-        if case .renaming(let pinID, let draft, let createdPin) = mode {
+        if case .renaming(let pinID, let draft, _) = mode {
             switch event.keyCode {
             case _ where event.isReturn:
                 clipboard.rename(pin: pinID, to: draft)
                 endRenaming()
                 return true
             case KeyCode.escape:
-                if createdPin, let pin = clipboard.store.pins.first(where: { $0.id == pinID }) {
-                    clipboard.togglePin(.pin(pin))
-                }
+                undoCreatedPin()
                 endRenaming()
                 return true
             default:
@@ -131,6 +131,14 @@ final class ClipboardPickerModel: PickerModel {
             cursor.select(row)
         }
         mode = .renaming(pinID: pin.id, draft: pin.label ?? "", createdPin: created)
+    }
+
+    /// If a rename that pinned a history item is being abandoned, unpin it again.
+    private func undoCreatedPin() {
+        guard case .renaming(let pinID, _, true) = mode,
+            let pin = clipboard.store.pins.first(where: { $0.id == pinID })
+        else { return }
+        clipboard.togglePin(.pin(pin))
     }
 
     private func endRenaming() {

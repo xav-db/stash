@@ -45,7 +45,7 @@ enum Paster {
                 var characters = [UniChar](repeating: 0, count: 4)
                 let status = UCKeyTranslate(
                     layout, code, UInt16(kUCKeyActionDown), commandState, UInt32(LMGetKbdType()),
-                    OptionBits(kUCKeyTranslateNoDeadKeysBit), &deadKeys, characters.count, &length, &characters)
+                    OptionBits(kUCKeyTranslateNoDeadKeysMask), &deadKeys, characters.count, &length, &characters)
                 return status == noErr && length == 1 && characters[0] == UniChar(UInt8(ascii: "v"))
             } ?? fallback
         }

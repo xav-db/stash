@@ -66,8 +66,16 @@ final class HotkeyCenter {
     }
 
     func set(_ shortcut: Shortcut?, for action: HotkeyAction) {
+        shortcut.map { releaseConflicts(with: $0, except: action) }
         saveBinding(shortcut.map(Binding.shortcut) ?? .disabled, for: action)
         registerAll()
+    }
+
+    /// One combination, one action: any other action using `shortcut` loses it.
+    private func releaseConflicts(with shortcut: Shortcut, except action: HotkeyAction) {
+        for other in HotkeyAction.allCases where other != action && self.shortcut(for: other) == shortcut {
+            saveBinding(.disabled, for: other)
+        }
     }
 
     private func saveBinding(_ binding: Binding, for action: HotkeyAction) {
@@ -75,6 +83,7 @@ final class HotkeyCenter {
     }
 
     func reset(_ action: HotkeyAction) {
+        releaseConflicts(with: action.defaultShortcut, except: action)
         UserDefaults.standard.removeObject(forKey: Self.defaultsKey(action))
         registerAll()
     }
@@ -158,10 +167,6 @@ final class HotkeyCenter {
                 return true
             }
             endRecording()
-            // One shortcut, one action: take it over from any action that already uses it.
-            for other in HotkeyAction.allCases where other != action && self.shortcut(for: other) == shortcut {
-                saveBinding(.disabled, for: other)
-            }
             set(shortcut, for: action)
         }
         return true
@@ -179,7 +184,9 @@ final class HotkeyCenter {
 
     private static func keyName(for event: NSEvent) -> String {
         specialKeys[Int(event.keyCode)]
-            ?? event.characters(byApplyingModifiers: [])?.uppercased().trimmingCharacters(in: .whitespacesAndNewlines)
+            // With ⌘ applied, so layouts that switch to QWERTY under ⌘ show what ⌘ actually types.
+            ?? event.characters(byApplyingModifiers: .command)?.uppercased()
+            .trimmingCharacters(in: .whitespacesAndNewlines)
             ?? ""
     }
 }

@@ -66,6 +66,10 @@ struct SettingsView: View {
         .onChange(of: historyLimit) { clipboard.applyPreferences() }
         .onDisappear { hotkeys.cancelRecording() }
         .onAppear { loginRevision += 1 }
+        // Approval happens in System Settings; re-read when the user comes back.
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+            loginRevision += 1
+        }
     }
 
     private var loginStatus: SMAppService.Status {

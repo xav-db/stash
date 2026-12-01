@@ -54,6 +54,7 @@ public struct ProcessRunner: CommandRunning {
         process.standardError = stderr.pipe
 
         let timedOut = LockedFlag()
+        let gate = LaunchGate()
 
         let output = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<CommandOutput, any Error>) in
@@ -61,7 +62,9 @@ public struct ProcessRunner: CommandRunning {
                     let grace = DispatchTime.now() + 0.5
                     let out = stdout.finish(waitingUntil: grace)
                     let err = stderr.finish(waitingUntil: grace)
-                    if timedOut.isSet {
+                    // Only a process we actually killed counts as timed out; one that exited on
+                    // its own just as the deadline hit keeps its real result.
+                    if timedOut.isSet, process.terminationReason == .uncaughtSignal {
                         continuation.resume(throwing: CommandError.timedOut)
                     } else {
                         continuation.resume(
@@ -69,7 +72,7 @@ public struct ProcessRunner: CommandRunning {
                     }
                 }
                 do {
-                    try process.run()
+                    try gate.launch { try process.run() }
                 } catch {
                     stdout.close()
                     stderr.close()
@@ -78,14 +81,13 @@ public struct ProcessRunner: CommandRunning {
                 }
                 let (seconds, attoseconds) = timeout.components
                 DispatchQueue.global().asyncAfter(deadline: .now() + Double(seconds) + Double(attoseconds) / 1e18) {
-                    // A no-op once the process has exited.
                     guard process.isRunning else { return }
                     timedOut.set()
                     Self.stop(process)
                 }
             }
         } onCancel: {
-            Self.stop(process)
+            gate.cancel { Self.stop(process) }
         }
         try Task.checkCancellation()
         return output
@@ -99,6 +101,33 @@ public struct ProcessRunner: CommandRunning {
         DispatchQueue.global().asyncAfter(deadline: .now() + 2) {
             guard process.isRunning else { return }
             kill(pid, SIGKILL)
+        }
+    }
+}
+
+/// Serialises launching against cancellation, so a cancel that arrives before or during
+/// `Process.run()` is never lost: either the process is not started, or it is stopped as
+/// soon as it has been.
+private final class LaunchGate: @unchecked Sendable {
+    private enum State { case notLaunched, running, cancelled }
+
+    private let lock = NSLock()
+    private var state = State.notLaunched
+
+    /// Runs `start` unless already cancelled, in which case it throws `CancellationError`.
+    func launch(_ start: () throws -> Void) throws {
+        try lock.withLock {
+            guard state == .notLaunched else { throw CancellationError() }
+            try start()
+            state = .running
+        }
+    }
+
+    /// Marks the gate cancelled and calls `stop` if the process had been launched.
+    func cancel(stop: () -> Void) {
+        lock.withLock {
+            if state == .running { stop() }
+            state = .cancelled
         }
     }
 }
