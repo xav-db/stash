@@ -12,6 +12,8 @@ struct KeyHint: Identifiable {
 /// share a `GlassEffectContainer` so they render and blend as one material.
 struct PickerScaffold<SearchField: View, Results: View, Detail: View>: View {
     let hints: [KeyHint]
+    /// When false, `results` fills the whole card (e.g. a setup screen) and `detail` is hidden.
+    var showsDetail = true
     @ViewBuilder let searchField: SearchField
     @ViewBuilder let results: Results
     @ViewBuilder let detail: Detail
@@ -27,11 +29,16 @@ struct PickerScaffold<SearchField: View, Results: View, Detail: View>: View {
 
                 VStack(spacing: 0) {
                     HStack(spacing: 0) {
-                        results
-                            .frame(width: 390)
-                        Divider().opacity(0.6)
-                        detail
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        if showsDetail {
+                            results
+                                .frame(width: 390)
+                            Divider().opacity(0.6)
+                            detail
+                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        } else {
+                            results
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
                     }
                     Divider().opacity(0.6)
                     HintBar(hints: hints)

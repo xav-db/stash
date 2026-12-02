@@ -2,7 +2,7 @@
 # Builds a universal (Apple silicon + Intel) release Stash.app into ./build.
 #
 #   scripts/build-app.sh             build and sign
-#   scripts/build-app.sh --install   also copy to ~/Applications and launch
+#   scripts/build-app.sh --install   also install to /Applications (or $STASH_INSTALL_DIR) and launch
 #
 # Environment:
 #   STASH_VERSION        marketing version to stamp (e.g. 1.2.0); default from Info.plist
@@ -60,8 +60,8 @@ codesign --verify --strict "$app"
 echo "Built $app ($(lipo -archs "$app/Contents/MacOS/Stash"))"
 
 if [[ "${1:-}" == "--install" ]]; then
-    dest="$HOME/Applications/Stash.app"
-    mkdir -p "$HOME/Applications"
+    dest="${STASH_INSTALL_DIR:-/Applications}/Stash.app"
+    mkdir -p "$(dirname "$dest")"
     pkill -x Stash || true
     while pgrep -x Stash >/dev/null; do sleep 0.2; done
     rm -rf "$dest"

@@ -24,6 +24,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Preferences.register()
+        // Only one Stash at a time: two copies would fight over the clipboard and hotkeys.
+        let olderCopies = NSRunningApplication.runningApplications(
+            withBundleIdentifier: Bundle.main.bundleIdentifier ?? ""
+        ).filter { $0 != .current }
+        olderCopies.forEach { $0.terminate() }
         // Route SIGTERM (pkill, logout, the install script) through normal termination so a
         // pending 1Password secret is still cleared from the clipboard.
         signal(SIGTERM, SIG_IGN)
@@ -45,7 +50,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         hotkeys.onPress(.showClipboard) { [weak self] in self?.showClipboard() }
         hotkeys.onPress(.showOnePassword) { [weak self] in self?.showOnePassword() }
         hotkeys.onPress(.pinClipboard) { [weak self] in self?.pinClipboard() }
-        hotkeys.start()
+        // Register hotkeys once older copies have released theirs (force-quit after 3 s).
+        Task { [hotkeys] in
+            for _ in 0..<60 where olderCopies.contains(where: { !$0.isTerminated }) {
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            olderCopies.filter { !$0.isTerminated }.forEach { $0.forceTerminate() }
+            try? await Task.sleep(for: .milliseconds(olderCopies.isEmpty ? 0 : 100))
+            hotkeys.start()
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {

@@ -8,7 +8,7 @@ final class OnePasswordPickerModel: PickerModel {
     enum ListState {
         case loading
         case loaded([OPItem])
-        case failed(String)
+        case failed(OnePasswordIssue)
     }
 
     enum FieldsState {
@@ -99,6 +99,12 @@ final class OnePasswordPickerModel: PickerModel {
         availableQuickFields.map { !$0.contains(.password) } ?? false
     }
 
+    /// 1Password can't be used at all; the picker shows setup help instead of items.
+    var isUnavailable: Bool {
+        guard case .failed = state else { return false }
+        return true
+    }
+
     var selectedField: OPItemField? {
         guard pane == .fields, let fields = selectedFields else { return nil }
         return fieldCursor.index.map { fields[$0] }
@@ -161,7 +167,7 @@ final class OnePasswordPickerModel: PickerModel {
     func refresh() {
         guard !isRefreshing else { return }
         guard let client = makeClient() else {
-            state = .failed(OnePasswordError.cliNotFound.localizedDescription)
+            state = .failed(Self.issue(for: OnePasswordError.cliNotFound))
             refilter()
             return
         }
@@ -179,7 +185,7 @@ final class OnePasswordPickerModel: PickerModel {
             } catch {
                 // Couldn't confirm access (e.g. 1Password locked and the prompt dismissed), so
                 // stop showing anything cached from before.
-                state = .failed(error.localizedDescription)
+                state = .failed(Self.issue(for: error))
                 lastRefresh = nil
                 fieldsByItem = [:]
                 fieldLoads.values.forEach { $0.cancel() }
@@ -231,7 +237,7 @@ final class OnePasswordPickerModel: PickerModel {
         } catch {
             guard isCurrent() else { throw error }
             // A cancelled load (panel closed) is simply retried next time.
-            fieldsByItem[item.id] = error is CancellationError ? nil : .failed(error.localizedDescription)
+            fieldsByItem[item.id] = error is CancellationError ? nil : .failed(Self.describe(error))
             settled()
             throw error
         }
@@ -242,7 +248,7 @@ final class OnePasswordPickerModel: PickerModel {
     func fetch(_ target: Target, paste: Bool) {
         guard fetching == nil, let item = selected else { return }
         guard let client = makeClient() else {
-            message = OnePasswordError.cliNotFound.localizedDescription
+            message = Self.describe(OnePasswordError.cliNotFound)
             return
         }
         fetching = target.label
@@ -280,7 +286,7 @@ final class OnePasswordPickerModel: PickerModel {
             } catch {
                 guard !Task.isCancelled else { return }
                 fetching = nil
-                message = error.localizedDescription
+                message = Self.describe(error)
                 settled()
             }
         }
@@ -343,6 +349,11 @@ final class OnePasswordPickerModel: PickerModel {
                 return true
             }
         case .items:
+            // When 1Password isn't usable, ⏎ retries (after the user fixed the setup).
+            if case .failed = state, event.isReturn, modifiers.subtracting(.shift).isEmpty {
+                refresh()
+                return true
+            }
             if let step = event.verticalStep {
                 cursor.move(by: step)
                 selectionMayHaveChanged()
@@ -387,6 +398,25 @@ final class OnePasswordPickerModel: PickerModel {
         selectionMayHaveChanged()
     }
 
+    static let appBundleID = "com.1password.1password"
+
+    static var isAppInstalled: Bool {
+        NSWorkspace.shared.urlForApplication(withBundleIdentifier: appBundleID) != nil
+    }
+
+    /// What the user can do about `error`.
+    static func issue(for error: any Error) -> OnePasswordIssue {
+        guard let error = error as? OnePasswordError else { return .other(error.localizedDescription) }
+        return OnePasswordIssue(error: error, appInstalled: isAppInstalled)
+    }
+
+    /// One line for the status area: the problem and its first fix.
+    static func describe(_ error: any Error) -> String {
+        let issue = issue(for: error)
+        guard case .other(let message) = issue else { return "\(issue.title). \(issue.steps[0])" }
+        return message
+    }
+
     private func makeClient() -> OnePasswordClient? {
         let executable = Preferences.opPath.map { URL(filePath: $0) } ?? OnePasswordClient.locate()
         // Generous timeout: the user may be reading a Touch ID / master password prompt.
@@ -411,7 +441,7 @@ struct OnePasswordPickerView: View {
     @FocusState private var searchFocused: Bool
 
     var body: some View {
-        PickerScaffold(hints: hints) {
+        PickerScaffold(hints: hints, showsDetail: !model.isUnavailable) {
             SymbolTile(symbol: "key.fill", tint: .blue, size: 28)
             TextField("Search 1Password", text: $model.query)
                 .textFieldStyle(.plain)
@@ -433,7 +463,10 @@ struct OnePasswordPickerView: View {
     }
 
     private var hints: [KeyHint] {
-        switch model.pane {
+        if model.isUnavailable {
+            return [KeyHint(keys: "⏎", label: "try again"), KeyHint(keys: "esc", label: "close")]
+        }
+        return switch model.pane {
         case .items:
             // Only advertise actions the selected item supports (all of them until known).
             (model.returnOpensFields ? [KeyHint(keys: "⏎", label: "fields")] : [])
@@ -455,14 +488,8 @@ struct OnePasswordPickerView: View {
         case .loading:
             ProgressView("Loading 1Password…")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-        case .failed(let error):
-            ContentUnavailableView {
-                Label("1Password unavailable", systemImage: "exclamationmark.lock")
-            } description: {
-                Text(error).textSelection(.enabled)
-            } actions: {
-                Button("Try Again") { model.refresh() }.buttonStyle(.glass)
-            }
+        case .failed(let issue):
+            IssueView(issue: issue, model: model)
         case .loaded where model.filtered.isEmpty:
             ContentUnavailableView.search(text: model.query)
         case .loaded:
@@ -478,6 +505,88 @@ struct OnePasswordPickerView: View {
             }
             .opacity(model.pane == .fields ? 0.55 : 1)
         }
+    }
+}
+
+/// Full-card setup help for when 1Password can't be used, with a fix-it button per problem.
+private struct IssueView: View {
+    let issue: OnePasswordIssue
+    let model: OnePasswordPickerModel
+    @State private var copied = false
+
+    var body: some View {
+        VStack(spacing: 18) {
+            SymbolTile(symbol: symbol, tint: .blue, size: 56)
+            Text(issue.title)
+                .font(.system(size: 20, weight: .semibold))
+                .multilineTextAlignment(.center)
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(Array(issue.steps.enumerated()), id: \.offset) { index, step in
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        if issue.steps.count > 1 {
+                            Text("\(index + 1)")
+                                .font(.system(size: 11, weight: .bold, design: .rounded))
+                                .foregroundStyle(.blue)
+                                .frame(width: 20, height: 20)
+                                .background(.blue.opacity(0.15), in: .circle)
+                        }
+                        Text(step)
+                            .font(.system(size: 13))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                    }
+                }
+            }
+            .frame(maxWidth: 440, alignment: .leading)
+            HStack(spacing: 10) {
+                actions
+                Button("Try Again") { model.refresh() }
+                    .buttonStyle(.glassProminent)
+                    .disabled(model.isRefreshing)
+            }
+            .controlSize(.large)
+        }
+        .padding(28)
+    }
+
+    @ViewBuilder private var actions: some View {
+        switch issue {
+        case .appNotInstalled:
+            Button("Get 1Password") { open("https://1password.com/downloads/mac") }.buttonStyle(.glass)
+        case .cliNotInstalled:
+            Button(copied ? "Copied" : "Copy Install Command") {
+                model.clipboard.copy("brew install 1password-cli")
+                copied = true
+            }
+            .buttonStyle(.glass)
+            Button("Download…") { open("https://developer.1password.com/docs/cli/get-started/") }.buttonStyle(.glass)
+        case .integrationUnavailable, .notSignedIn:
+            Button("Open 1Password") {
+                guard
+                    let app = NSWorkspace.shared.urlForApplication(
+                        withBundleIdentifier: OnePasswordPickerModel.appBundleID)
+                else { return }
+                NSWorkspace.shared.openApplication(at: app, configuration: .init())
+            }
+            .buttonStyle(.glass)
+        case .accessDenied, .timedOut, .other:
+            EmptyView()
+        }
+    }
+
+    private var symbol: String {
+        switch issue {
+        case .appNotInstalled, .cliNotInstalled: "arrow.down.app"
+        case .integrationUnavailable: "link"
+        case .accessDenied: "hand.raised"
+        case .notSignedIn: "person.crop.circle.badge.exclamationmark"
+        case .timedOut: "clock.badge.exclamationmark"
+        case .other: "exclamationmark.lock"
+        }
+    }
+
+    private func open(_ link: String) {
+        URL(string: link).map { _ = NSWorkspace.shared.open($0) }
     }
 }
 

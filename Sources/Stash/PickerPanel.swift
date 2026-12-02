@@ -87,11 +87,12 @@ final class PickerPanelController: NSObject, NSWindowDelegate {
         // moved to another app meanwhile, that app is the real target.
         previousApp = stashIsFrontmost ? returnTo : frontmost
         switchedAway = false
+        let targetPID = previousApp?.processIdentifier
         activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
         ) { [weak self] notification in
             let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-            let isUserSwitch = app.map(Self.isUserSwitch) ?? false
+            let isUserSwitch = app.map { Self.isUserSwitch($0, returningTo: targetPID) } ?? false
             MainActor.assumeIsolated {
                 if isUserSwitch { self?.switchedAway = true }
             }
@@ -194,12 +195,15 @@ final class PickerPanelController: NSObject, NSWindowDelegate {
         panel.makeKeyAndOrderFront(nil)
     }
 
-    /// Regular apps other than Stash and 1Password; prompts from 1Password and background
-    /// authentication agents are expected while the panel waits on an unlock.
-    nonisolated private static func isUserSwitch(_ app: NSRunningApplication) -> Bool {
+    /// Regular apps other than Stash, 1Password and the app the picker was opened from.
+    /// While the panel waits on 1Password, its approval/unlock prompts take focus, and when
+    /// they close macOS hands focus back to the app the user was in; neither means the user
+    /// moved on.
+    nonisolated private static func isUserSwitch(_ app: NSRunningApplication, returningTo targetPID: pid_t?) -> Bool {
         let bundleID = app.bundleIdentifier ?? ""
         return app.activationPolicy == .regular
             && app.processIdentifier != ProcessInfo.processInfo.processIdentifier
+            && app.processIdentifier != targetPID
             && !bundleID.hasPrefix("com.1password")
             && bundleID != "com.agilebits.onepassword7"
     }
