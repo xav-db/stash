@@ -141,7 +141,10 @@ final class PickerPanelController: NSObject, NSWindowDelegate {
         guard case .paste = outcome, Preferences.autoPaste else { return }
         guard Paster.isTrusted else {
             log.notice("Paste skipped: Accessibility permission missing; value was copied only")
-            // Copy already happened; ask once per launch for the permission auto-paste needs.
+            // The copy already happened. Say so every time, rather than failing silently: macOS
+            // can drop the permission (e.g. a re-signed build) while Settings still shows it on.
+            PasteNotice.show()
+            // The system prompt only appears when there's no entry yet; ask once per launch.
             if !didRequestAccessibility {
                 didRequestAccessibility = true
                 Paster.requestTrust()
