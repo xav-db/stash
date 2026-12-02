@@ -1,17 +1,18 @@
 import React from "react";
 import { AbsoluteFill, interpolate, useCurrentFrame } from "remotion";
-import { f, rise, visible } from "./anim";
+import { f, rise, typed, visible } from "./anim";
 import timeline from "./timeline.json";
 
 export const font = `-apple-system, "SF Pro Text", "Helvetica Neue", sans-serif`;
 export const mono = `"SF Mono", ui-monospace, Menlo, monospace`;
 export const blue = "#2F7DFF";
 
-/** Dark glass, matching Stash's Liquid Glass panels in dark mode. */
+/**
+ * Dark frosted glass, matching Stash's Liquid Glass panels in dark mode. Deliberately no
+ * `backdrop-filter`: headless Chrome drops the blur on random frames, which flickers in the render.
+ */
 export const glass: React.CSSProperties = {
-  background: "rgba(30, 34, 46, 0.66)",
-  backdropFilter: "blur(30px) saturate(170%)",
-  WebkitBackdropFilter: "blur(30px) saturate(170%)",
+  background: "linear-gradient(180deg, rgba(255,255,255,0.07), rgba(255,255,255,0.02)), #181c28",
   border: "1px solid rgba(255,255,255,0.14)",
   boxShadow: "0 30px 90px rgba(0,0,0,0.5), inset 0 1px 0 rgba(255,255,255,0.14)",
 };
@@ -40,7 +41,7 @@ export const MenuBar: React.FC<{ app: string; clock: string }> = ({ app, clock }
     style={{
       position: "absolute", top: 0, left: 0, right: 0, height: 34, display: "flex", alignItems: "center",
       padding: "0 18px", gap: 22, color: "white", fontFamily: font, fontSize: 15,
-      background: "rgba(10,14,24,0.45)", backdropFilter: "blur(20px)",
+      background: "rgba(10,14,24,0.72)",
     }}
   >
     <span style={{ fontWeight: 700 }}>{app}</span>
@@ -84,16 +85,19 @@ export const Window: React.FC<{
   </div>
 );
 
-/** Bottom-centre keystroke display, like Spaceman's. Shows each press for ~0.9 s. */
+/** How long a press stays on screen: 0.9 s for a chord, or until 0.6 s after typing finishes. */
+const held = (k: (typeof timeline.keys)[number]) => (k.cps === undefined ? 0.9 : k.keys.length / k.cps + 0.6);
+
+/** Bottom-centre keystroke display. Typed keys appear in step with the text on screen. */
 export const KeyHUD: React.FC = () => {
   const frame = useCurrentFrame();
-  const press = [...timeline.keys].reverse().find((k) => frame >= f(k.at) && frame < f(k.at + (k.typing ? 1.4 : 0.9)));
+  const press = [...timeline.keys].reverse().find((k) => frame >= f(k.at) && frame < f(k.at + held(k)));
   if (!press) return null;
-  const opacity = visible(frame, press.at, press.at + (press.typing ? 1.4 : 0.9), 0.12);
+  const opacity = visible(frame, press.at, press.at + held(press), 0.12);
   const pop = interpolate(rise(frame, press.at, 0.18), [0, 1], [0.92, 1]);
-  const shown = press.typing
-    ? press.keys.slice(0, Math.min(press.keys.length, Math.floor((frame - f(press.at)) / 3) + 1))
-    : press.keys;
+  const shown = press.cps === undefined
+    ? press.keys
+    : press.keys.slice(0, Math.max(1, typed(press.keys.join(""), frame, press.at, press.cps).length));
   return (
     <div
       style={{

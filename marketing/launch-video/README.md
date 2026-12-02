@@ -13,4 +13,4 @@ npm run render     # → out/stash-launch.mp4 (also regenerates the soundtrack)
   cues; scene timings live in `src/demo.tsx`.
 - `scripts/soundtrack.mjs` synthesizes `public/soundtrack.wav` from the timeline. Swap in your own track by
   replacing that file (and dropping the `soundtrack` step from `npm run render`).
-- `--gl=angle` is required so the glass panels' backdrop blur renders.
+- Glass is drawn without `backdrop-filter`: headless Chrome drops the blur on random frames, which flickers.

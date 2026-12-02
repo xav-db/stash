@@ -26,3 +26,13 @@ export const typed = (text: string, frame: number, start: number, cps = 16) =>
 
 /** Whether the frame is within [from, to) seconds. */
 export const between = (frame: number, from: number, to: number) => frame >= f(from) && frame < f(to);
+
+/**
+ * A typed query from the timeline (`keys` with `cps`), so the screen, the key HUD and the key clicks in
+ * the soundtrack share one source of timing.
+ */
+export const typing = (text: string, frame: number) => {
+  const entry = timeline.keys.find((k) => k.cps !== undefined && k.keys.join("") === text);
+  if (entry?.cps === undefined) throw new Error(`No typing entry for "${text}" in timeline.json`);
+  return typed(text, frame, entry.at, entry.cps);
+};

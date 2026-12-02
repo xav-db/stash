@@ -1,6 +1,6 @@
 import React from "react";
 import { AbsoluteFill, Img, interpolate, random, staticFile, useCurrentFrame } from "remotion";
-import { between, f, rise, typed, visible } from "./anim";
+import { between, f, rise, typing, visible } from "./anim";
 import { Chat, Message, usePush } from "./chat";
 import { ClipDetail, IconName, Keycap, Row, StashPanel, SymbolTile } from "./pickers";
 import { blue, font, glass, mono, Toast, Window } from "./ui";
@@ -69,7 +69,7 @@ export const Clipboard: React.FC = () => {
   // Beat 2 (9.3–12.6): search "brew", ⏎ paste.
   // Beat 3 (14.3–20.8): pin + name the sync link, reorder it to the top, ⌘1.
   const beat = frame < f(9.0) ? 1 : frame < f(14.0) ? 2 : 3;
-  const query = beat === 2 ? typed("brew", frame, 10.0, 6) : "";
+  const query = beat === 2 ? typing("brew", frame) : "";
   const pinned = frame >= f(15.2);
   const naming = frame >= f(16.0) && frame < f(17.6);
   const named = frame >= f(17.6);
@@ -118,7 +118,7 @@ export const Clipboard: React.FC = () => {
       <StashPanel open={9.3} close={12.6} searchIcon="search" searchTint={gray} query={query} placeholder="Search clipboard"
         rows={numbered(rows)} selected={selected} detail={detail} hints={clipHints} />
       <StashPanel open={14.3} close={20.8} searchIcon={naming ? "pin" : "search"} searchTint={naming ? orange : gray}
-        query={naming ? typed("Weekly sync", frame, 16.1, 10) : ""} placeholder={naming ? "Name this pin" : "Search clipboard"}
+        query={naming ? typing("Weekly sync", frame) : ""} placeholder={naming ? "Name this pin" : "Search clipboard"}
         rows={numbered(rows)} selected={selected} detail={detail}
         hints={naming ? [["⏎", "save name"], ["esc", "cancel"]] : clipHints} />
     </AbsoluteFill>
@@ -172,7 +172,7 @@ export const SignIn: React.FC = () => {
   const frame = useCurrentFrame();
   const push = usePush(22, 28.6, 0.04);
   if (!between(frame, 21.8, 28.8)) return null;
-  const query = typed("github", frame, 23.2, 9);
+  const query = typing("github", frame);
   const stage = frame < f(25.0) ? "login" : frame < f(25.6) ? "filled" : frame < f(27.1) ? "code" : frame < f(27.6) ? "codeFilled" : "done";
   const input = (label: string, value: string, focused = false) => (
     <div style={{ marginTop: 22 }}>
@@ -257,7 +257,7 @@ export const AnyField: React.FC = () => {
         </div>
       </Window>
       <StashPanel
-        open={29.1} close={32.2} searchIcon="key" searchTint={blue} query={typed("aws", frame, 29.5, 8)} placeholder="Search 1Password"
+        open={29.1} close={32.2} searchIcon="key" searchTint={blue} query={typing("aws", frame)} placeholder="Search 1Password"
         rows={[{ id: "aws", icon: "key", tint: blue, title: "AWS (prod)", subtitle: "Work" }, { id: "awsdev", icon: "key", tint: blue, title: "AWS (staging)", subtitle: "Work" }]}
         selected={0} dimList={inFields}
         detail={<OnePasswordDetail title="AWS (prod)" vault="Work" icon="key" fields={awsFields} fieldSelected={inFields ? fieldSelected : undefined} buttons={["🔑 Password"]} />}
