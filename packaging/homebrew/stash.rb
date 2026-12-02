@@ -15,7 +15,12 @@ cask "stash" do
 
   uninstall quit: "app.stash.Stash"
 
-  zap trash: [
+  # Pinned secrets live in the login Keychain under this service.
+  zap script: {
+        executable: "/bin/sh",
+        args:       ["-c", "while /usr/bin/security delete-generic-password -s app.stash.Stash.pins >/dev/null 2>&1; do :; done"],
+      },
+      trash:  [
     "~/Library/Application Support/Stash",
     "~/Library/Preferences/app.stash.Stash.plist",
   ]

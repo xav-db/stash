@@ -161,6 +161,44 @@ final class MemoryVault: SecretVault {
         #expect(vault.entries[stray] != nil)
     }
 
+    @Test func secrecyIsStickyWhenDetectionChanges() throws {
+        defer { cleanup() }
+        // Saved as secret by a version whose detector flagged it; today's detector doesn't.
+        try writeJSON(
+            #"[{"createdAt":"2026-12-01T10:00:00Z","id":"4C7E9A65-3D51-4F3B-9A58-0C2B8D4E5F61","protection":"automatic","textInKeychain":true}]"#
+        )
+        let id = UUID(uuidString: "4C7E9A65-3D51-4F3B-9A58-0C2B8D4E5F61")!
+        try vault.write("plain-looking value", for: id)
+        let loaded = try file.load()
+        #expect(loaded.pins.first?.protection == .secret)
+        #expect(loaded.pins.first?.secretKind == .markedSecret)
+        try file.save(loaded.pins)
+        #expect(!(try json()).contains("plain-looking value"))
+        #expect(vault.entries[id] == "plain-looking value")
+    }
+
+    @Test func aFailedFileWriteRemovesTheNewVaultEntries() throws {
+        defer { cleanup() }
+        let existing = Pin(text: key, createdAt: now)
+        try file.save([existing])
+        // Make the file unwritable by putting a directory where the temp file's parent is.
+        let blocked = PinFile(url: directory.appending(path: "pins.json/inside"), vault: vault)
+        let fresh = Pin(text: fake("np" + "m_", 36), createdAt: now)
+        #expect(throws: (any Error).self) { try blocked.save([fresh]) }
+        #expect(vault.entries[fresh.id] == nil)
+        #expect(vault.entries[existing.id] == key)  // untouched
+    }
+
+    @Test func unchangedSecretsAreNotRewritten() throws {
+        defer { cleanup() }
+        let secret = Pin(text: key, createdAt: now)
+        try file.save([secret])
+        vault.set(failWrites: true)
+        // Renaming another pin shouldn't touch the vault at all.
+        try file.save([secret, Pin(text: "a", createdAt: now)])
+        #expect(try file.load().pins.count == 2)
+    }
+
     @Test func anEntryWithNoTextIsCorrupt() throws {
         defer { cleanup() }
         try writeJSON(#"[{"createdAt":"2026-12-01T10:00:00Z","id":"4C7E9A65-3D51-4F3B-9A58-0C2B8D4E5F61"}]"#)

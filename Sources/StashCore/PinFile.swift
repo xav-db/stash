@@ -18,6 +18,8 @@ import Foundation
 ///   instead, so the caller keeps the file and never saves over it.
 /// - A secret whose vault entry is gone (e.g. the Keychain was reset) is skipped and counted in
 ///   ``Loaded/missingSecrets``; the other pins still load.
+/// - Secrecy is sticky: a pin stored in the vault stays secret on load even if today's detector
+///   no longer flags it. Only marking it plain (`.plain`) moves its text back into the file.
 public struct PinFile: Sendable {
     public let url: URL
     public let vault: any SecretVault
@@ -84,10 +86,13 @@ public struct PinFile: Sendable {
                 }
                 text = plain
             }
-            let pin = Pin(
+            var pin = Pin(
                 id: entry.id, text: text, label: entry.label, createdAt: entry.createdAt,
                 // Pins saved before protection existed (v1.0.0) use automatic detection.
                 protection: entry.protection ?? .automatic)
+            if entry.textInKeychain == true, pin.secretKind == nil, pin.protection == .automatic {
+                pin.protection = .secret
+            }
             if (pin.secretKind != nil) != (entry.textInKeychain == true) { needsMigration = true }
             return pin
         }
@@ -97,17 +102,25 @@ public struct PinFile: Sendable {
     public func save(_ pins: [Pin]) throws {
         let secretIDs = Set(pins.filter { $0.secretKind != nil }.map(\.id))
         let previouslyInVault = vaultIDsInFile()
-        for pin in pins where secretIDs.contains(pin.id) {
+        // A pin's text never changes, so entries the file already points to are left as they are.
+        let added = secretIDs.subtracting(previouslyInVault)
+        for pin in pins where added.contains(pin.id) {
             try vault.write(pin.text, for: pin.id)
         }
-        try writeFile(
-            pins.map { pin in
-                let secret = secretIDs.contains(pin.id)
-                return StoredPin(
-                    id: pin.id, text: secret ? nil : pin.text, textInKeychain: secret ? true : nil, label: pin.label,
-                    createdAt: pin.createdAt, protection: pin.protection)
-            })
-        // Best effort: an entry left behind here is removed by a later save.
+        do {
+            try writeFile(
+                pins.map { pin in
+                    let secret = secretIDs.contains(pin.id)
+                    return StoredPin(
+                        id: pin.id, text: secret ? nil : pin.text, textInKeychain: secret ? true : nil,
+                        label: pin.label, createdAt: pin.createdAt, protection: pin.protection)
+                })
+        } catch {
+            // The old file still holds these texts itself; don't leave copies in the vault.
+            for id in added { try? vault.delete(id) }
+            throw error
+        }
+        // Best effort: an entry that fails to delete stays in the Keychain, unused.
         for orphan in previouslyInVault.subtracting(secretIDs) {
             try? vault.delete(orphan)
         }

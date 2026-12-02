@@ -224,7 +224,13 @@ final class ClipboardController {
         }
         var message: String?
         if loaded.missingSecrets > 0 {
-            message = "\(loaded.missingSecrets) pinned secret(s) were missing from the Keychain and were removed."
+            // Keep a copy that still lists them, in case the old keychain comes back.
+            let stamp = Int(Date.now.timeIntervalSince1970)
+            let backup = file.url.deletingPathExtension().appendingPathExtension("missing-\(stamp).json")
+            try? FileManager.default.copyItem(at: file.url, to: backup)
+            message =
+                "\(loaded.missingSecrets) pinned secret(s) weren't in the Keychain and were removed; "
+                + "the old list is in \(backup.lastPathComponent)."
         }
         // Move secrets saved in plain text (before the Keychain was used) into the Keychain now.
         if loaded.needsMigration || loaded.missingSecrets > 0 {
