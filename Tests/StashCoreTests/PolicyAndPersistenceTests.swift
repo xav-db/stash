@@ -67,18 +67,18 @@ import Testing
 
     @Test func missingFileLoadsEmpty() throws {
         defer { cleanup() }
-        #expect(try PinFile(url: directory.appending(path: "pins.json")).load().isEmpty)
+        #expect(try PinFile(url: directory.appending(path: "pins.json"), vault: MemoryVault()).load().pins.isEmpty)
     }
 
     @Test func roundTripsWithPrivatePermissions() throws {
         defer { cleanup() }
-        let file = PinFile(url: directory.appending(path: "nested/pins.json"))
+        let file = PinFile(url: directory.appending(path: "nested/pins.json"), vault: MemoryVault())
         let pins = [
             Pin(text: "https://zoom.us/j/1", label: "Standup", createdAt: Date(timeIntervalSince1970: 1_700_000_000)),
             Pin(text: "multi\nline", createdAt: Date(timeIntervalSince1970: 1_700_000_001)),
         ]
         try file.save(pins)
-        #expect(try file.load() == pins)
+        #expect(try file.load().pins == pins)
 
         let attributes = try FileManager.default.attributesOfItem(atPath: file.url.path)
         #expect((attributes[.posixPermissions] as? Int) == 0o600)
@@ -89,10 +89,10 @@ import Testing
 
     @Test func overwriteReplacesAndLeavesNoTempFiles() throws {
         defer { cleanup() }
-        let file = PinFile(url: directory.appending(path: "pins.json"))
+        let file = PinFile(url: directory.appending(path: "pins.json"), vault: MemoryVault())
         try file.save([Pin(text: "a", createdAt: .distantPast)])
         try file.save([])
-        #expect(try file.load().isEmpty)
+        #expect(try file.load().pins.isEmpty)
         #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == ["pins.json"])
     }
 
@@ -101,7 +101,7 @@ import Testing
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let url = directory.appending(path: "pins.json")
         try Data("{not json".utf8).write(to: url)
-        #expect(throws: DecodingError.self) { try PinFile(url: url).load() }
+        #expect(throws: DecodingError.self) { try PinFile(url: url, vault: MemoryVault()).load() }
     }
 
     @Test func saveFailsWhenDirectoryIsAFile() throws {
@@ -110,7 +110,7 @@ import Testing
         let blocker = directory.appending(path: "blocker")
         try Data().write(to: blocker)
         #expect(throws: (any Error).self) {
-            try PinFile(url: blocker.appending(path: "pins.json")).save([])
+            try PinFile(url: blocker.appending(path: "pins.json"), vault: MemoryVault()).save([])
         }
     }
 

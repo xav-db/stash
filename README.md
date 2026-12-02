@@ -51,9 +51,9 @@ All three can be changed in Settings.
 - **Stash never connects to the internet.** It has no networking code, analytics, crash reporting or auto-updater, and no third-party dependencies.
 - What Stash copies or pastes stays on this Mac: it's kept off Universal Clipboard, so it never reaches your other Apple devices.
 - History is kept in memory only and is gone when Stash quits.
-- Pins are stored in `~/Library/Application Support/Stash/pins.json`, readable only by you.
+- Pins are stored in `~/Library/Application Support/Stash/pins.json`, readable only by you; the values of secret pins are in your Keychain instead.
 - Copies marked as secret (`org.nspasteboard.ConcealedType`) and copies made in password managers are never recorded.
-- Secrets Stash detects stay hidden on screen. Pasting, revealing or unmarking one asks for Touch ID (or your password); by default once every 5 minutes, re-armed when the screen locks. They leave history after 10 minutes and are cleared from the clipboard after pasting. Detection runs on your Mac only. Pinned secrets are hidden in Stash but stored in the pins file like other pins.
+- Secrets Stash detects stay hidden on screen. Pasting, revealing or unmarking one asks for Touch ID (or your password); by default once every 5 minutes, re-armed when the screen locks. They leave history after 10 minutes and are cleared from the clipboard after pasting. Detection runs on your Mac only. Pinned secrets are kept in your macOS Keychain, not in the pins file.
 - 1Password access goes through the official `op` CLI (which talks to 1Password's own servers, as the 1Password app does) and 1Password's own Touch ID / unlock prompt. Stash only runs an `op` signed by 1Password. Stash never sees your 1Password credentials, reads one field at a time, and never writes secrets to disk.
 
 ## Build from source

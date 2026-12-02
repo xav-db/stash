@@ -23,7 +23,7 @@ public struct HistoryItem: Hashable, Identifiable, Sendable {
 }
 
 /// A pinned entry. Pins survive restarts and are never evicted by the history limit.
-public struct Pin: Codable, Hashable, Identifiable, Sendable {
+public struct Pin: Hashable, Identifiable, Sendable {
     /// Whether a pin is treated as a secret.
     public enum Protection: String, Codable, Sendable {
         /// Secret if its text looks like one or its name says so (see ``SecretDetector``).
@@ -64,30 +64,6 @@ public struct Pin: Codable, Hashable, Identifiable, Sendable {
         case .secret: detectedKind ?? .markedSecret
         case .automatic: detectedKind ?? (label.map(SecretDetector.nameSuggestsSecret) == true ? .namedSecret : nil)
         }
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case id, text, label, createdAt, protection
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.init(
-            id: try container.decode(UUID.self, forKey: .id),
-            text: try container.decode(String.self, forKey: .text),
-            label: try container.decodeIfPresent(String.self, forKey: .label),
-            createdAt: try container.decode(Date.self, forKey: .createdAt),
-            // Pins saved before protection existed (v1.0.0) default to automatic detection.
-            protection: try container.decodeIfPresent(Protection.self, forKey: .protection) ?? .automatic)
-    }
-
-    public func encode(to encoder: any Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(id, forKey: .id)
-        try container.encode(text, forKey: .text)
-        try container.encodeIfPresent(label, forKey: .label)
-        try container.encode(createdAt, forKey: .createdAt)
-        try container.encode(protection, forKey: .protection)
     }
 }
 

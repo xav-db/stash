@@ -197,6 +197,8 @@ final class ClipboardController {
     }
 
     /// Loads pins. A corrupt file is moved aside (never overwritten) so the user can recover it.
+    /// If the Keychain can't be read, the file is left alone and saving is disabled for this run,
+    /// so pins whose secrets couldn't be loaded are never saved over.
     private static func loadPins() -> (PinFile?, [Pin], String?) {
         let file: PinFile
         do {
@@ -204,8 +206,11 @@ final class ClipboardController {
         } catch {
             return (nil, [], "Pins are disabled: \(error.localizedDescription)")
         }
+        let loaded: PinFile.Loaded
         do {
-            return (file, try file.load(), nil)
+            loaded = try file.load()
+        } catch let error as PinFile.LoadError {
+            return (nil, [], "\(error.localizedDescription) Pins are read-only until Stash restarts.")
         } catch {
             let stamp = Int(Date.now.timeIntervalSince1970)
             let backup = file.url.deletingPathExtension().appendingPathExtension("corrupt-\(stamp).json")
@@ -217,6 +222,19 @@ final class ClipboardController {
             }
             return (file, [], "Pins file was unreadable; moved to \(backup.lastPathComponent).")
         }
+        var message: String?
+        if loaded.missingSecrets > 0 {
+            message = "\(loaded.missingSecrets) pinned secret(s) were missing from the Keychain and were removed."
+        }
+        // Move secrets saved in plain text (before the Keychain was used) into the Keychain now.
+        if loaded.needsMigration || loaded.missingSecrets > 0 {
+            do {
+                try file.save(loaded.pins)
+            } catch {
+                message = "Couldn't move pinned secrets into the Keychain: \(error.localizedDescription)"
+            }
+        }
+        return (file, loaded.pins, message)
     }
 }
 

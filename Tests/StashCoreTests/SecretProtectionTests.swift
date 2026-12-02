@@ -238,47 +238,4 @@ import Testing
         #expect(npm.count == 1)
         #expect(npm.first?.secretKind == .npmToken)
     }
-
-    // MARK: Persistence
-
-    @Test func protectionIsSavedAndDetectedKindIsNot() throws {
-        let pins = [
-            Pin(text: "a", createdAt: now, protection: .secret),
-            Pin(text: key, label: "Token", createdAt: now, protection: .plain),
-            Pin(text: "c", createdAt: now),
-        ]
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        let data = try encoder.encode(pins)
-        let json = String(decoding: data, as: UTF8.self)
-        #expect(!json.contains("detectedKind"))
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        let decoded = try decoder.decode([Pin].self, from: data)
-        #expect(decoded == pins)
-        #expect(decoded.map(\.protection) == [.secret, .plain, .automatic])
-        #expect(decoded[1].detectedKind == .githubToken)
-    }
-
-    @Test func pinsSavedByVersion1LoadAsAutomatic() throws {
-        let json = """
-            [{"createdAt":"2026-12-01T10:00:00Z","id":"4C7E9A65-3D51-4F3B-9A58-0C2B8D4E5F61","text":"\(key)"},
-             {"createdAt":"2026-12-01T10:00:00Z","id":"5C7E9A65-3D51-4F3B-9A58-0C2B8D4E5F61","label":"Wi-Fi pw","text":"x"}]
-            """
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        let pins = try decoder.decode([Pin].self, from: Data(json.utf8))
-        #expect(pins.map(\.protection) == [.automatic, .automatic])
-        #expect(pins.map(\.secretKind) == [.githubToken, .namedSecret])
-    }
-
-    @Test func unknownProtectionValueFailsLoudly() {
-        let json = """
-            [{"createdAt":"2026-12-01T10:00:00Z","id":"4C7E9A65-3D51-4F3B-9A58-0C2B8D4E5F61","text":"a","protection":"maybe"}]
-            """
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        // PinFile moves an unreadable file aside rather than overwriting it.
-        #expect(throws: DecodingError.self) { try decoder.decode([Pin].self, from: Data(json.utf8)) }
-    }
 }

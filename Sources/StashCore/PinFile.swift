@@ -1,44 +1,122 @@
 import Foundation
 
-/// Reads and writes pins as JSON at a fixed location, readable only by the current user.
+/// Reads and writes pins as JSON at a fixed location, readable only by the current user. The
+/// values of secret pins live in a ``SecretVault`` (the Keychain), never in the file.
 ///
 /// Contract:
 /// - The parent directory is created with mode `0700` and the file is written atomically
 ///   with mode `0600`, so a crash mid-write never leaves a truncated file.
-/// - A missing file loads as an empty list. A corrupt file throws instead of silently
-///   returning `[]`, so a later save never overwrites the user's pins with nothing.
+/// - A pin whose ``Pin/secretKind`` is non-nil is saved with its text in the vault and only its
+///   id, label and protection in the file. Plain pins keep their text in the file.
+/// - `save` writes the vault first, then the file, then removes vault entries no pin uses, so
+///   a crash at any point leaves a file whose pins can all be read.
+/// - A missing file loads as an empty list. A corrupt file throws `DecodingError` (the caller
+///   moves it aside). A vault that can't be read throws ``LoadError/vaultUnavailable(_:)``
+///   instead, so the caller keeps the file and never saves over it.
+/// - A secret whose vault entry is gone (e.g. the Keychain was reset) is skipped and counted in
+///   ``Loaded/missingSecrets``; the other pins still load.
 public struct PinFile: Sendable {
     public let url: URL
+    public let vault: any SecretVault
 
-    public init(url: URL) {
+    public init(url: URL, vault: any SecretVault) {
         self.url = url
+        self.vault = vault
     }
 
-    /// `~/Library/Application Support/Stash/pins.json`
+    /// `~/Library/Application Support/Stash/pins.json`, with secrets in the login Keychain.
     public static func standard(fileManager: FileManager = .default) throws -> PinFile {
         let support = try fileManager.url(
             for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-        return PinFile(url: support.appending(path: "Stash/pins.json"))
+        return PinFile(url: support.appending(path: "Stash/pins.json"), vault: KeychainVault.pins)
     }
 
-    public func load() throws -> [Pin] {
+    public struct Loaded: Equatable, Sendable {
+        public let pins: [Pin]
+        /// Secret pins skipped because their vault entry no longer exists.
+        public let missingSecrets: Int
+        /// The file stores some pin's text in the wrong place (a secret in plain text, e.g. from
+        /// before the vault existed, or a plain pin in the vault); saving fixes it.
+        public let needsMigration: Bool
+    }
+
+    public enum LoadError: Error, LocalizedError, Equatable {
+        case vaultUnavailable(String)
+
+        public var errorDescription: String? {
+            switch self {
+            case .vaultUnavailable(let reason): "Couldn't read pinned secrets from the Keychain: \(reason)"
+            }
+        }
+    }
+
+    public func load() throws -> Loaded {
         let data: Data
         do {
             data = try Data(contentsOf: url)
         } catch CocoaError.fileReadNoSuchFile {
-            return []
+            return Loaded(pins: [], missingSecrets: 0, needsMigration: false)
         }
-        return try Self.decoder.decode([Pin].self, from: data)
+        let stored = try Self.decoder.decode([StoredPin].self, from: data)
+        var missing = 0
+        var needsMigration = false
+        let pins: [Pin] = try stored.compactMap { entry in
+            let text: String
+            if entry.textInKeychain == true {
+                let secret: String?
+                do {
+                    secret = try vault.read(entry.id)
+                } catch {
+                    throw LoadError.vaultUnavailable(error.localizedDescription)
+                }
+                guard let secret else {
+                    missing += 1
+                    return nil
+                }
+                text = secret
+            } else {
+                guard let plain = entry.text else {
+                    throw DecodingError.dataCorrupted(
+                        .init(codingPath: [], debugDescription: "Pin \(entry.id) has no text"))
+                }
+                text = plain
+            }
+            let pin = Pin(
+                id: entry.id, text: text, label: entry.label, createdAt: entry.createdAt,
+                // Pins saved before protection existed (v1.0.0) use automatic detection.
+                protection: entry.protection ?? .automatic)
+            if (pin.secretKind != nil) != (entry.textInKeychain == true) { needsMigration = true }
+            return pin
+        }
+        return Loaded(pins: pins, missingSecrets: missing, needsMigration: needsMigration)
     }
 
     public func save(_ pins: [Pin]) throws {
+        let secretIDs = Set(pins.filter { $0.secretKind != nil }.map(\.id))
+        for pin in pins where secretIDs.contains(pin.id) {
+            try vault.write(pin.text, for: pin.id)
+        }
+        try writeFile(
+            pins.map { pin in
+                let secret = secretIDs.contains(pin.id)
+                return StoredPin(
+                    id: pin.id, text: secret ? nil : pin.text, textInKeychain: secret ? true : nil, label: pin.label,
+                    createdAt: pin.createdAt, protection: pin.protection)
+            })
+        // Best effort: an entry left behind here is removed by a later save.
+        for orphan in ((try? vault.ids()) ?? []).subtracting(secretIDs) {
+            try? vault.delete(orphan)
+        }
+    }
+
+    private func writeFile(_ stored: [StoredPin]) throws {
         let fileManager = FileManager.default
         let directory = url.deletingLastPathComponent()
         try fileManager.createDirectory(
             at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
 
-        let data = try Self.encoder.encode(pins)
+        let data = try Self.encoder.encode(stored)
         // Write to a private temp file first, then swap it in, so the file is never
         // world-readable even for an instant and never partially written.
         let temp = directory.appending(path: ".\(url.lastPathComponent).\(UUID().uuidString).tmp")
@@ -52,6 +130,16 @@ public struct PinFile: Sendable {
             try? fileManager.removeItem(at: temp)
             throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
         }
+    }
+
+    /// One pin as written to disk. `text` is absent when `textInKeychain` is true.
+    private struct StoredPin: Codable {
+        let id: UUID
+        let text: String?
+        let textInKeychain: Bool?
+        let label: String?
+        let createdAt: Date
+        let protection: Pin.Protection?
     }
 
     private static let encoder: JSONEncoder = {

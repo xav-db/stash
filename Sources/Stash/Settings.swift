@@ -61,7 +61,7 @@ struct SettingsView: View {
                     "Clear pasted secrets after \(secretClearSeconds)s", value: $secretClearSeconds,
                     in: Preferences.secretClearRange, step: 5)
                 Text(
-                    "Keys, tokens and passwords are hidden in history and pins, as are pins whose name says secret (\u{201C}Wi-Fi password\u{201D}). ⌘L marks or unmarks one; ⌘I reveals it. Secrets leave history after 10 minutes. Pinned secrets are hidden in Stash but stored in the pins file like other pins."
+                    "Keys, tokens and passwords are hidden in history and pins, as are pins whose name says secret (\u{201C}Wi-Fi password\u{201D}). ⌘L marks or unmarks one; ⌘I reveals it. Secrets leave history after 10 minutes. Pinned secrets are stored in your macOS Keychain, not the pins file."
                 )
                 .font(.caption).foregroundStyle(.secondary)
             }
