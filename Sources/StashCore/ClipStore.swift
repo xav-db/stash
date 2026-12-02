@@ -5,31 +5,90 @@ public struct HistoryItem: Hashable, Identifiable, Sendable {
     public let id: UUID
     public let text: String
     public var copiedAt: Date
+    /// Set when the text looks like a secret (or came from a pin that was secret), so it is
+    /// masked, needs authentication to paste, and expires from history early.
+    public let secretKind: SecretKind?
 
+    /// Classifies `text` with ``SecretDetector``.
     public init(id: UUID = UUID(), text: String, copiedAt: Date) {
+        self.init(id: id, text: text, copiedAt: copiedAt, secretKind: SecretDetector.kind(of: text))
+    }
+
+    public init(id: UUID = UUID(), text: String, copiedAt: Date, secretKind: SecretKind?) {
         self.id = id
         self.text = text
         self.copiedAt = copiedAt
+        self.secretKind = secretKind
     }
 }
 
 /// A pinned entry. Pins survive restarts and are never evicted by the history limit.
 public struct Pin: Codable, Hashable, Identifiable, Sendable {
+    /// Whether a pin is treated as a secret.
+    public enum Protection: String, Codable, Sendable {
+        /// Secret if its text looks like one or its name says so (see ``SecretDetector``).
+        case automatic
+        /// Always secret (marked by hand).
+        case secret
+        /// Never secret (unmarked by hand, e.g. a false positive).
+        case plain
+    }
+
     public let id: UUID
     public let text: String
     /// Optional human label shown instead of the raw text (e.g. "Standup Zoom").
     public var label: String?
     public let createdAt: Date
+    public var protection: Protection
+    /// What ``SecretDetector`` finds in `text`; computed once, never persisted.
+    public let detectedKind: SecretKind?
 
-    public init(id: UUID = UUID(), text: String, label: String? = nil, createdAt: Date) {
+    public init(
+        id: UUID = UUID(), text: String, label: String? = nil, createdAt: Date, protection: Protection = .automatic
+    ) {
         self.id = id
         self.text = text
         self.label = label
         self.createdAt = createdAt
+        self.protection = protection
+        detectedKind = SecretDetector.kind(of: text)
     }
 
     /// The label if one is set, otherwise the text.
     public var title: String { label ?? text }
+
+    /// The kind of secret this pin is treated as, or `nil` if it is shown in the clear.
+    public var secretKind: SecretKind? {
+        switch protection {
+        case .plain: nil
+        case .secret: detectedKind ?? .markedSecret
+        case .automatic: detectedKind ?? (label.map(SecretDetector.nameSuggestsSecret) == true ? .namedSecret : nil)
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, text, label, createdAt, protection
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: try container.decode(UUID.self, forKey: .id),
+            text: try container.decode(String.self, forKey: .text),
+            label: try container.decodeIfPresent(String.self, forKey: .label),
+            createdAt: try container.decode(Date.self, forKey: .createdAt),
+            // Pins saved before protection existed (v1.0.0) default to automatic detection.
+            protection: try container.decodeIfPresent(Protection.self, forKey: .protection) ?? .automatic)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(text, forKey: .text)
+        try container.encodeIfPresent(label, forKey: .label)
+        try container.encode(createdAt, forKey: .createdAt)
+        try container.encode(protection, forKey: .protection)
+    }
 }
 
 /// One row in the clipboard picker. Pinned-ness is encoded by the case, so an item can
@@ -49,6 +108,14 @@ public enum Entry: Hashable, Identifiable, Sendable {
         switch self {
         case .pin(let pin): pin.text
         case .history(let item): item.text
+        }
+    }
+
+    /// Non-nil when the entry is masked and needs authentication to paste or reveal.
+    public var secretKind: SecretKind? {
+        switch self {
+        case .pin(let pin): pin.secretKind
+        case .history(let item): item.secretKind
         }
     }
 }
@@ -75,6 +142,9 @@ public enum RecordOutcome: Equatable, Sendable {
 /// - Every `text` appears at most once across `pins` and `history` combined.
 /// - `history.count <= historyLimit` at all times.
 /// - Pins are only removed by an explicit ``unpin(_:)`` or ``remove(_:)``.
+/// - Nothing secret is ever revealed implicitly: pinning, unpinning and renaming keep a secret
+///   secret. Only ``setProtection(pin:to:)`` with `.plain` reveals one, and the caller is
+///   responsible for authenticating the user first.
 ///
 /// ```swift
 /// var store = ClipStore(historyLimit: 2)
@@ -139,10 +209,15 @@ public struct ClipStore: Sendable {
     }
 
     /// Moves a history item into pins. Returns the new pin, or `nil` if `id` is not in history.
+    /// A secret history item becomes a pin marked secret, so a secret that was only secret
+    /// because of an earlier pin (now unpinned) stays hidden.
     @discardableResult
     public mutating func pin(historyID id: UUID, at date: Date) -> Pin? {
         guard let item = history.first(where: { $0.id == id }) else { return nil }
-        return pin(text: item.text, at: date)
+        guard let pin = pin(text: item.text, at: date) else { return nil }
+        guard item.secretKind != nil, pin.secretKind == nil else { return pin }
+        setProtection(pin: pin.id, to: .secret)
+        return pins.first { $0.id == pin.id }
     }
 
     /// Moves a pin back to the top of history. Returns `false` if `id` is not a pin.
@@ -150,16 +225,29 @@ public struct ClipStore: Sendable {
     public mutating func unpin(_ id: UUID, at date: Date) -> Bool {
         guard let index = pins.firstIndex(where: { $0.id == id }) else { return false }
         let pin = pins.remove(at: index)
-        history.insert(HistoryItem(text: pin.text, copiedAt: date), at: 0)
+        // Keep the pin's secrecy (it may come from its name or a manual mark, not the text).
+        history.insert(HistoryItem(text: pin.text, copiedAt: date, secretKind: pin.secretKind), at: 0)
         history = Array(history.prefix(historyLimit))
         return true
     }
 
     /// Sets or clears a pin's label. Blank labels clear it. Returns `false` if `id` is not a pin.
+    /// A pin that was secret stays secret even if the new name no longer says so.
     @discardableResult
     public mutating func rename(pin id: UUID, to label: String?) -> Bool {
         guard let index = pins.firstIndex(where: { $0.id == id }) else { return false }
+        let wasSecret = pins[index].secretKind != nil
         pins[index].label = label.flatMap(Self.normalized(label:))
+        if wasSecret && pins[index].secretKind == nil { pins[index].protection = .secret }
+        return true
+    }
+
+    /// Sets whether a pin is secret. Returns `false` if `id` is not a pin or nothing changed.
+    @discardableResult
+    public mutating func setProtection(pin id: UUID, to protection: Pin.Protection) -> Bool {
+        guard let index = pins.firstIndex(where: { $0.id == id }), pins[index].protection != protection
+        else { return false }
+        pins[index].protection = protection
         return true
     }
 
@@ -186,13 +274,37 @@ public struct ClipStore: Sendable {
         history.removeAll()
     }
 
+    /// How long a secret stays in history before it is dropped (pins are kept).
+    public static let secretLifetime: TimeInterval = 10 * 60
+
+    /// Whether ``expireSecrets(now:)`` would remove anything. Cheap and non-mutating, so a
+    /// poller can check without triggering observers.
+    public func hasExpiredSecrets(now: Date) -> Bool {
+        history.contains { Self.isExpiredSecret($0, now: now) }
+    }
+
+    /// Drops secrets copied more than ``secretLifetime`` ago from history.
+    public mutating func expireSecrets(now: Date) {
+        history.removeAll { Self.isExpiredSecret($0, now: now) }
+    }
+
+    private static func isExpiredSecret(_ item: HistoryItem, now: Date) -> Bool {
+        item.secretKind != nil && now.timeIntervalSince(item.copiedAt) >= secretLifetime
+    }
+
     /// Pins first (in pin order), then history (newest first), filtered with ``SearchQuery``
-    /// against the text and, for pins, the label.
+    /// against the text and, for pins, the label. Secrets match on their label and kind only,
+    /// never their text, so typing in the search box can't probe a hidden value.
     public func entries(matching query: String) -> [Entry] {
         let query = SearchQuery(query)
-        let pinned = pins.filter { query.matches($0.text, $0.label ?? "") }.map(Entry.pin)
-        let recent = history.filter { query.matches($0.text) }.map(Entry.history)
-        return pinned + recent
+        let pinned = pins.filter { pin in
+            pin.secretKind.map { query.matches(pin.label ?? "", $0.displayName) }
+                ?? query.matches(pin.text, pin.label ?? "")
+        }
+        let recent = history.filter { item in
+            item.secretKind.map { query.matches($0.displayName) } ?? query.matches(item.text)
+        }
+        return pinned.map(Entry.pin) + recent.map(Entry.history)
     }
 
     private static func normalized(label: String) -> String? {
