@@ -54,7 +54,7 @@ if [[ -n "$identity" ]]; then
 else
     echo "warning: no signing certificate found; using ad-hoc signing." >&2
     echo "         Auto-paste permission must be re-granted after every rebuild." >&2
-    codesign --force --sign - "$app"
+    codesign --force --options runtime --sign - "$app"
 fi
 codesign --verify --strict "$app"
 echo "Built $app ($(lipo -archs "$app/Contents/MacOS/Stash"))"

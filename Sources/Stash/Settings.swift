@@ -93,7 +93,8 @@ struct SettingsView: View {
     }
 
     /// Weakening the check (fewer prompts) needs authentication itself, so someone at an unlocked
-    /// Mac can't switch it off to get at the secrets.
+    /// Mac can't switch it off here to get at the secrets. (Software already running as you can
+    /// change preferences directly; this guards against a person at the keyboard.)
     private var secretUnlockSetting: Binding<Preferences.SecretUnlock> {
         Binding {
             secretUnlock

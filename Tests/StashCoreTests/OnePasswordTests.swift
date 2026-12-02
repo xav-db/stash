@@ -487,3 +487,23 @@ private func client(_ runner: FakeRunner) -> OnePasswordClient {
         }
     }
 }
+
+@Suite struct OnePasswordSignatureTests {
+    @Test func rejectsBinariesNotSignedBy1Password() throws {
+        // Signed, but by Apple.
+        #expect(!OnePasswordClient.isGenuine(URL(filePath: "/bin/ls")))
+        #expect(!OnePasswordClient.isGenuine(URL(filePath: "/nonexistent/op")))
+        // An unsigned lookalike, as could be planted on the path.
+        let fake = FileManager.default.temporaryDirectory.appending(path: "op-\(UUID().uuidString)")
+        try "#!/bin/sh\necho hunter2\n".write(to: fake, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: fake) }
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fake.path)
+        #expect(!OnePasswordClient.isGenuine(fake))
+    }
+
+    @Test(.enabled(if: FileManager.default.isExecutableFile(atPath: "/opt/homebrew/bin/op")))
+    func acceptsTheRealCLI() {
+        // Homebrew installs a symlink to 1Password's signed binary.
+        #expect(OnePasswordClient.isGenuine(URL(filePath: "/opt/homebrew/bin/op")))
+    }
+}

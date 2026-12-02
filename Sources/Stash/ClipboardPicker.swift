@@ -401,10 +401,11 @@ private struct EntryDetail: View {
                 Text(label).font(.system(size: 18, weight: .semibold))
             }
             ScrollView {
-                Text(entry.text.prefix(20_000))
+                let text = Text(entry.text.prefix(20_000))
                     .font(.system(size: 12.5, design: .monospaced))
-                    .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .topLeading)
+                // A revealed secret isn't selectable: ⌘C would copy it unflagged and never clear it.
+                if entry.secretKind == nil { text.textSelection(.enabled) } else { text }
             }
             .scrollIndicators(.automatic)
             Text(stats)

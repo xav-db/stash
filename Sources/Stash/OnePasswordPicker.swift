@@ -60,6 +60,8 @@ final class OnePasswordPickerModel: PickerModel {
     private(set) var focusRequest = 0
 
     @ObservationIgnored let clipboard: ClipboardController
+    /// The `op` binary (path and modification date) whose 1Password signature was last verified.
+    @ObservationIgnored private var verifiedCLI: String?
     @ObservationIgnored var dismiss: (Dismissal) -> Void = { _ in }
     @ObservationIgnored var settled: () -> Void = {}
     @ObservationIgnored private var fetchTask: Task<Void, Never>?
@@ -150,7 +152,8 @@ final class OnePasswordPickerModel: PickerModel {
     /// one-time code so the 2FA prompt that usually follows is one ⌘V away. Skipped if
     /// anything else was copied in the meantime.
     private func copyPendingCode() {
-        guard let pending = pendingCode, clipboard.changeCount == pending.changeCount, let client = makeClient()
+        guard let pending = pendingCode, clipboard.changeCount == pending.changeCount,
+            let client = try? makeClient()
         else { return }
         pendingCode = nil
         Task {
@@ -166,8 +169,11 @@ final class OnePasswordPickerModel: PickerModel {
     /// Reloads item metadata. Cached items stay visible while refreshing.
     func refresh() {
         guard !isRefreshing else { return }
-        guard let client = makeClient() else {
-            state = .failed(Self.issue(for: OnePasswordError.cliNotFound))
+        let client: OnePasswordClient
+        do {
+            client = try makeClient()
+        } catch {
+            state = .failed(Self.issue(for: error))
             refilter()
             return
         }
@@ -218,7 +224,7 @@ final class OnePasswordPickerModel: PickerModel {
     private func fields(for item: OPItem) async throws -> [OPItemField] {
         if case .loaded(let fields) = fieldsByItem[item.id] { return fields }
         if let inFlight = fieldLoads[item.id] { return try await inFlight.value }
-        guard let client = makeClient() else { throw OnePasswordError.cliNotFound }
+        let client = try makeClient()
         fieldsByItem[item.id] = .loading
         let load = Task { try await client.fields(of: item) }
         fieldLoads[item.id] = load
@@ -247,8 +253,11 @@ final class OnePasswordPickerModel: PickerModel {
 
     func fetch(_ target: Target, paste: Bool) {
         guard fetching == nil, let item = selected else { return }
-        guard let client = makeClient() else {
-            message = Self.describe(OnePasswordError.cliNotFound)
+        let client: OnePasswordClient
+        do {
+            client = try makeClient()
+        } catch {
+            message = Self.describe(error)
             return
         }
         fetching = target.label
@@ -417,10 +426,21 @@ final class OnePasswordPickerModel: PickerModel {
         return message
     }
 
-    private func makeClient() -> OnePasswordClient? {
-        let executable = Preferences.opPath.map { URL(filePath: $0) } ?? OnePasswordClient.locate()
+    private func makeClient() throws(OnePasswordError) -> OnePasswordClient {
+        guard let executable = Preferences.opPath.map({ URL(filePath: $0) }) ?? OnePasswordClient.locate() else {
+            throw .cliNotFound
+        }
+        // Checking a signature takes ~0.1 s, so remember the binary (path + modification date)
+        // that passed; an upgrade or a swapped file is checked again.
+        let resolved = executable.resolvingSymlinksInPath()
+        let modified = try? resolved.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        let stamp = "\(resolved.path)|\(modified?.timeIntervalSince1970 ?? 0)"
+        if verifiedCLI != stamp {
+            guard OnePasswordClient.isGenuine(executable) else { throw .untrustedCLI(executable.path) }
+            verifiedCLI = stamp
+        }
         // Generous timeout: the user may be reading a Touch ID / master password prompt.
-        return executable.map { OnePasswordClient(executable: $0, runner: ProcessRunner(timeout: .seconds(90))) }
+        return OnePasswordClient(executable: executable, runner: ProcessRunner(timeout: .seconds(90)))
     }
 }
 
@@ -560,6 +580,12 @@ private struct IssueView: View {
             }
             .buttonStyle(.glass)
             Button("Download…") { open("https://developer.1password.com/docs/cli/get-started/") }.buttonStyle(.glass)
+        case .untrustedCLI:
+            Button(copied ? "Copied" : "Copy Reinstall Command") {
+                model.clipboard.copy("brew reinstall --cask 1password-cli")
+                copied = true
+            }
+            .buttonStyle(.glass)
         case .integrationUnavailable, .notSignedIn:
             Button("Open 1Password") {
                 guard
@@ -581,6 +607,7 @@ private struct IssueView: View {
         case .accessDenied: "hand.raised"
         case .notSignedIn: "person.crop.circle.badge.exclamationmark"
         case .timedOut: "clock.badge.exclamationmark"
+        case .untrustedCLI: "exclamationmark.shield"
         case .other: "exclamationmark.lock"
         }
     }

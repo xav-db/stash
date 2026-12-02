@@ -12,8 +12,9 @@ on:
   push:
     tags: ["v*"]
 
+# Read-only by default; only the release job can write (it creates the GitHub Release).
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   # Releases are usually published from a Mac with scripts/release.sh (which also creates the
@@ -43,8 +44,13 @@ jobs:
     needs: check
     if: needs.check.outputs.publish == 'true'
     runs-on: macos-26
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Don't leave the write token in .git/config while building and signing.
+          persist-credentials: false
 
       # The runner context isn't available in job-level env, so derive the path here.
       - name: Choose signing keychain path

@@ -58,7 +58,10 @@ final class ClipboardController {
         let types = pasteboard.types?.map(\.rawValue) ?? []
         let source = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
         guard case .record = policy.decide(types: types, sourceBundleID: source),
-            let text = pasteboard.string(forType: .string)
+            let text = pasteboard.string(forType: .string),
+            // Types and text are read separately; if another write landed in between, the
+            // flags checked above may not belong to this text. The next poll sees the new one.
+            pasteboard.changeCount == changeCount
         else { return }
         store.record(text, at: .now)
     }
@@ -68,9 +71,12 @@ final class ClipboardController {
 
     /// Writes plain text. The poller then records it like any other copy, which promotes it
     /// to the top of history (or leaves it alone if pinned).
+    ///
+    /// `.currentHostOnly` keeps it off Universal Clipboard: Stash never sends history, pins or
+    /// 1Password fields to other devices. (What other apps copy is up to macOS and Handoff.)
     func copy(_ text: String) {
         cancelSecretClear()
-        pasteboard.clearContents()
+        pasteboard.prepareForNewContents(with: .currentHostOnly)
         pasteboard.setString(text, forType: .string)
     }
 
@@ -82,8 +88,11 @@ final class ClipboardController {
     /// reader can observe the value without its flags, and `.currentHostOnly` keeps it off
     /// Universal Clipboard (other devices would never see the auto-clear).
     ///
-    /// With `onFirstRead`, the text is handed over lazily: the pasteboard only promises it, and
-    /// the callback runs (on the main actor, shortly after) once an app has actually read it,
+    /// The text is always handed over lazily: the pasteboard only promises it and asks Stash
+    /// when an app reads it, so if Stash crashes or is force-quit before the timer runs, the
+    /// promise dies with it instead of leaving the secret on the clipboard.
+    ///
+    /// `onFirstRead` runs (on the main actor, shortly after) once an app has actually read it,
     /// e.g. when the target app handles ⌘V. Used to copy a one-time code right after the
     /// password has really been pasted, rather than guessing with a timer.
     func copySecret(_ secret: String, clearAfter: Duration, onFirstRead: (@MainActor () -> Void)? = nil) {
@@ -91,13 +100,9 @@ final class ClipboardController {
         let item = NSPasteboardItem()
         item.setString("", forType: .init(ClipboardPolicy.concealed))
         item.setString("", forType: .init(ClipboardPolicy.transient))
-        if let onFirstRead {
-            let provider = SecretProvider(secret: secret, onFirstRead: onFirstRead)
-            item.setDataProvider(provider, forTypes: [.string])
-            secretProvider = provider
-        } else {
-            item.setString(secret, forType: .string)
-        }
+        let provider = SecretProvider(secret: secret, onFirstRead: onFirstRead)
+        item.setDataProvider(provider, forTypes: [.string])
+        secretProvider = provider
         pasteboard.prepareForNewContents(with: .currentHostOnly)
         pasteboard.writeObjects([item])
 
@@ -220,7 +225,7 @@ private final class SecretProvider: NSObject, NSPasteboardItemDataProvider {
     private let secret: String
     private var onFirstRead: (@MainActor () -> Void)?
 
-    init(secret: String, onFirstRead: @escaping @MainActor () -> Void) {
+    init(secret: String, onFirstRead: (@MainActor () -> Void)?) {
         self.secret = secret
         self.onFirstRead = onFirstRead
     }

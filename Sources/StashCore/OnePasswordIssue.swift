@@ -12,6 +12,8 @@ public enum OnePasswordIssue: Equatable, Sendable {
     case appNotInstalled
     /// The `op` command-line tool isn't installed (or not where Stash looks).
     case cliNotInstalled
+    /// The `op` found isn't signed by 1Password; carries its path.
+    case untrustedCLI(String)
     /// `op` couldn't reach the desktop app: it isn't running, or CLI integration is off.
     case integrationUnavailable
     /// The user declined (or didn't answer) 1Password's prompt to let Stash use the CLI.
@@ -29,6 +31,8 @@ public enum OnePasswordIssue: Equatable, Sendable {
             self = appInstalled ? .cliNotInstalled : .appNotInstalled
         case .timedOut:
             self = .timedOut
+        case .untrustedCLI(let path):
+            self = .untrustedCLI(path)
         case .missingField, .emptyField:
             self = .other(error.errorDescription ?? "")
         case .commandFailed(let message):
@@ -58,6 +62,7 @@ public enum OnePasswordIssue: Equatable, Sendable {
         switch self {
         case .appNotInstalled: "Install 1Password"
         case .cliNotInstalled: "Install the 1Password CLI"
+        case .untrustedCLI: "This 1Password CLI isn't from 1Password"
         case .integrationUnavailable: "Connect 1Password to Stash"
         case .accessDenied: "Stash wasn't allowed to use 1Password"
         case .notSignedIn: "Sign in to 1Password"
@@ -76,6 +81,12 @@ public enum OnePasswordIssue: Equatable, Sendable {
             ]
         case .cliNotInstalled:
             ["Install it with Homebrew: brew install 1password-cli", "Or download it from 1Password's developer site."]
+        case .untrustedCLI(let path):
+            [
+                "\(path) isn't signed by 1Password, so Stash won't run it.",
+                "Reinstall the CLI: brew reinstall --cask 1password-cli",
+                "If you set a custom op path in Stash Settings, clear it.",
+            ]
         case .integrationUnavailable:
             [
                 "Open 1Password and unlock it.",

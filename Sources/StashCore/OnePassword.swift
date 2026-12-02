@@ -1,4 +1,5 @@
 import Foundation
+import Security
 
 /// Item metadata from `op item list`. Contains no secret values.
 public struct OPItem: Decodable, Hashable, Identifiable, Sendable {
@@ -67,8 +68,9 @@ public struct OPItemField: Decodable, Hashable, Sendable {
     public let label: String?
     /// Plain-text value of a non-secret field, used only for display; copying always goes
     /// through `op` so 1Password's lock applies. Always `nil` for secrets: `op item get` JSON
-    /// includes concealed values and TOTP seeds, and they are dropped at decode time so they
-    /// never sit in memory.
+    /// includes concealed values and TOTP seeds, and they are dropped at decode time so they are
+    /// never kept or cached. (They do pass briefly through the subprocess output buffer, which
+    /// Swift can't reliably wipe.)
     public let value: String?
     public let section: Section?
     /// True when 1Password reported the field as present but empty. Kept for secrets in place
@@ -187,6 +189,8 @@ public enum OPQuickField: String, CaseIterable, Sendable {
 public enum OnePasswordError: Error, Equatable, LocalizedError {
     /// No `op` executable was found.
     case cliNotFound
+    /// The `op` found isn't signed by 1Password, so Stash won't run it.
+    case untrustedCLI(String)
     /// `op` exited non-zero. Carries its stderr, which never contains the secret.
     case commandFailed(String)
     /// The item has no field for this quick action.
@@ -200,6 +204,8 @@ public enum OnePasswordError: Error, Equatable, LocalizedError {
         case .cliNotFound:
             "1Password CLI (op) not found. Install it with `brew install 1password-cli` and enable "
                 + "Settings › Developer › Integrate with 1Password CLI in the 1Password app."
+        case .untrustedCLI(let path):
+            "\(path) isn't signed by 1Password, so Stash won't run it."
         case .commandFailed(let message):
             message.isEmpty ? "1Password CLI failed." : message
         case .missingField(let field):
@@ -231,6 +237,23 @@ public struct OnePasswordClient: Sendable {
     public init(executable: URL, runner: any CommandRunning) {
         self.executable = executable
         self.runner = runner
+    }
+
+    /// Code requirement for binaries signed by 1Password (AgileBits Inc., team 2BUA8C4S2C).
+    public static let signingRequirement = "anchor apple generic and certificate leaf[subject.OU] = \"2BUA8C4S2C\""
+
+    /// Whether `executable` (after resolving symlinks, e.g. Homebrew's) carries a valid
+    /// signature from 1Password. Stash hands `op` its 1Password session and pastes what it
+    /// prints, so it refuses to run a lookalike planted on the path or in the op path setting.
+    public static func isGenuine(_ executable: URL) -> Bool {
+        var code: SecStaticCode?
+        var requirement: SecRequirement?
+        guard SecStaticCodeCreateWithPath(executable.resolvingSymlinksInPath() as CFURL, [], &code) == errSecSuccess,
+            SecRequirementCreateWithString(signingRequirement as CFString, [], &requirement) == errSecSuccess,
+            let code, let requirement
+        else { return false }
+        return SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSCheckAllArchitectures), requirement)
+            == errSecSuccess
     }
 
     /// The first candidate path that is an executable file, if any.

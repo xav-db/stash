@@ -49,10 +49,19 @@ import Testing
     @Test func everyIssueHasATitleAndSteps() {
         let issues: [OnePasswordIssue] = [
             .appNotInstalled, .cliNotInstalled, .integrationUnavailable, .accessDenied, .notSignedIn, .timedOut,
-            .other("x"),
+            .other("x"), .untrustedCLI("/tmp/op"),
         ]
         #expect(issues.allSatisfy { !$0.title.isEmpty && !$0.steps.isEmpty })
         #expect(Set(issues.map(\.title)).count == issues.count)
         #expect(OnePasswordIssue.cliNotInstalled.steps.joined().contains("brew install 1password-cli"))
+    }
+
+    @Test func untrustedCLI() {
+        let issue = OnePasswordIssue(error: .untrustedCLI("/tmp/op"), appInstalled: true)
+        #expect(issue == .untrustedCLI("/tmp/op"))
+        #expect(issue.steps.joined().contains("/tmp/op"))
+        #expect(issue.steps.joined().contains("brew reinstall --cask 1password-cli"))
+        #expect(
+            OnePasswordError.untrustedCLI("/tmp/op").errorDescription?.contains("isn't signed by 1Password") == true)
     }
 }
