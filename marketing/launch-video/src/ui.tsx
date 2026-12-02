@@ -144,26 +144,6 @@ export const Captions: React.FC = () => {
   );
 };
 
-/** Full-screen thriller interstitial, e.g. "TUESDAY · 11:52 AM". */
-export const TimeCard: React.FC<{ from: number; to: number; day: string; time: string; red?: boolean }> = ({
-  from, to, day, time, red,
-}) => {
-  const frame = useCurrentFrame();
-  const o = visible(frame, from, to, 0.2);
-  if (o <= 0) return null;
-  const drift = interpolate(frame, [f(from), f(to)], [1.0, 1.06]);
-  return (
-    <AbsoluteFill style={{ background: "black", opacity: o, alignItems: "center", justifyContent: "center" }}>
-      <div style={{ transform: `scale(${drift})`, textAlign: "center", fontFamily: font, color: "white" }}>
-        <div style={{ fontSize: 26, letterSpacing: 10, opacity: 0.6 }}>{day}</div>
-        <div style={{ fontSize: 120, fontWeight: 700, letterSpacing: -3, color: red ? "#ff4d4d" : "white", fontVariantNumeric: "tabular-nums" }}>
-          {time}
-        </div>
-      </div>
-    </AbsoluteFill>
-  );
-};
-
 /** Small glass notification under the menu bar. */
 export const Toast: React.FC<{ from: number; to: number; icon: string; title: string; detail: string }> = ({
   from, to, icon, title, detail,

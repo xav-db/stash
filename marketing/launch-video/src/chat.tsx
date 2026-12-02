@@ -6,14 +6,14 @@ import { blue, font, Window } from "./ui";
 export type Message = { from: string; text: string; at: number; me?: boolean; copiedAt?: number };
 
 const avatarColor: Record<string, string> = {
-  Priya: "#c86bff", Gary: "#ff8a3d", Facilities: "#3dc9a0", Sam: blue,
+  Priya: "#c86bff", Leo: "#ff8a3d", Sam: blue,
 };
 
 /** A fictional team chat window ("Huddle"). Messages appear at their `at` second. */
 export const Chat: React.FC<{
-  x: number; y: number; w: number; h: number; messages: Message[];
+  x: number; y: number; w: number; h: number; messages: Message[]; title?: string;
   draft?: { text: string; from: number; paste?: boolean; sent: number };
-}> = ({ x, y, w, h, messages, draft }) => {
+}> = ({ x, y, w, h, messages, draft, title = "Huddle — #design" }) => {
   const frame = useCurrentFrame();
   const shown = messages.filter((m) => frame >= f(m.at));
   const draftText =
@@ -21,8 +21,8 @@ export const Chat: React.FC<{
       ? draft.paste ? draft.text : typed(draft.text, frame, draft.from, 20)
       : "";
   return (
-    <Window x={x} y={y} w={w} h={h} title="Huddle — #office">
-      <div style={{ position: "absolute", inset: "0 0 76px 0", display: "flex", flexDirection: "column", justifyContent: "flex-end", padding: "0 26px 10px", gap: 16 }}>
+    <Window x={x} y={y} w={w} h={h} title={title}>
+      <div style={{ position: "absolute", inset: "0 0 76px 0", display: "flex", flexDirection: "column", justifyContent: "flex-end", padding: "0 26px 10px", gap: 16, overflow: "hidden" }}>
         {shown.map((m) => {
           const enter = rise(frame, m.at, 0.3);
           const copied = m.copiedAt !== undefined ? rise(frame, m.copiedAt, 0.2) * (1 - rise(frame, m.copiedAt + 1.2, 0.3)) : 0;
@@ -59,7 +59,7 @@ export const Chat: React.FC<{
           color: draftText ? "white" : "rgba(255,255,255,0.35)",
         }}
       >
-        {draftText || "Message #office"}
+        {draftText || `Message ${title.split(" — ")[1] ?? ""}`}
         {draftText && Math.floor(frame / 15) % 2 === 0 && <span style={{ width: 2, height: 22, background: "white", marginLeft: 2 }} />}
       </div>
     </Window>
