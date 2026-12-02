@@ -7,9 +7,14 @@ import SwiftUI
 final class ClipboardPickerModel: PickerModel {
     enum Mode: Equatable {
         case browsing
-        /// `createdPin` is true when renaming started on a history item, so cancelling
-        /// undoes the pin that was created for it.
-        case renaming(pinID: UUID, draft: String, createdPin: Bool)
+        /// Naming a pin. A history item is only pinned when the name is saved, so cancelling
+        /// leaves nothing behind (and never writes a secret to disk).
+        case renaming(Target, draft: String)
+
+        enum Target: Equatable {
+            case pin(UUID)
+            case history(UUID)
+        }
     }
 
     var query = "" {
@@ -22,11 +27,14 @@ final class ClipboardPickerModel: PickerModel {
     private(set) var focusRequest = 0
     /// The secret whose value is shown in the detail pane (after ⌘I and authentication).
     private(set) var revealedID: UUID?
-    /// While the Touch ID prompt is up; it takes focus, and the panel must stay open under it.
-    private(set) var isAuthenticating = false
+    /// Shown in a secret's detail pane when authentication couldn't run at all.
+    private(set) var notice: String?
 
     @ObservationIgnored let clipboard: ClipboardController
     @ObservationIgnored private let gate: SecretGate
+    /// The pending action behind a Touch ID prompt. Cancelled (with the prompt) when the panel
+    /// closes, so a secret is never copied after the user walked away from it.
+    @ObservationIgnored private var authTask: Task<Void, Never>?
     @ObservationIgnored var dismiss: (Dismissal) -> Void = { _ in }
     @ObservationIgnored var settled: () -> Void = {}
 
@@ -36,21 +44,28 @@ final class ClipboardPickerModel: PickerModel {
     }
 
     var selected: Entry? { cursor.index.map { entries[$0] } }
+    /// The Touch ID prompt takes focus; the panel must stay open under it.
     var keepsOpenWhenInactive: Bool { isAuthenticating }
+    private(set) var isAuthenticating = false
 
     func willShow() {
         mode = .browsing
         query = ""
         revealedID = nil
+        notice = nil
         reload(keepingSelection: false)
         focusRequest += 1
     }
 
     func didDismiss() {
-        // Closing mid-rename by any route (click away, hotkey, switch picker) cancels it.
-        undoCreatedPin()
+        // Closing by any route (click away, hotkey, switching picker) cancels a rename and any
+        // pending authentication.
         mode = .browsing
         revealedID = nil
+        authTask?.cancel()
+        authTask = nil
+        gate.cancel()
+        isAuthenticating = false
     }
 
     func reload(keepingSelection: Bool) {
@@ -59,26 +74,41 @@ final class ClipboardPickerModel: PickerModel {
     }
 
     func choose(row: Int, paste: Bool) {
-        guard cursor.select(row), let entry = selected else { return }
+        guard !isAuthenticating, cursor.select(row), let entry = selected else { return }
         guard let kind = entry.secretKind else {
             clipboard.copy(entry.text)
             return dismiss(paste ? .paste : .copyOnly)
         }
         // Secrets are written flagged and cleared later, like 1Password values.
-        authorize("\(paste ? "paste" : "copy") \(kind.article) \(kind.displayName)") { [self] in
+        authorize("\(paste ? "paste" : "copy") \(kind.article) \(kind.displayName)", for: entry) { [self] in
             clipboard.copySecret(entry.text, clearAfter: Preferences.secretClearDelay)
             dismiss(paste ? .paste : .copyOnly)
         }
     }
 
-    /// Runs `action` once the user has authenticated. Ignored while a prompt is already up.
-    private func authorize(_ reason: String, then action: @escaping @MainActor () -> Void) {
+    func select(row: Int) {
+        guard !isAuthenticating else { return }
+        cursor.select(row)
+        notice = nil
+    }
+
+    /// Runs `action` once the user has authenticated, if `entry` still exists then (secrets can
+    /// expire from history while the prompt is up). Ignored while a prompt is already up.
+    private func authorize(_ reason: String, for entry: Entry, then action: @escaping @MainActor () -> Void) {
         guard !isAuthenticating else { return }
         isAuthenticating = true
-        Task {
-            let allowed = await gate.authorize(reason)
+        notice = nil
+        authTask = Task { [self] in
+            let outcome = await gate.authorize(reason)
+            guard !Task.isCancelled else { return }
             isAuthenticating = false
-            if allowed { action() }
+            authTask = nil
+            switch outcome {
+            case .allowed where clipboard.store.contains(entry.id): action()
+            case .allowed: reload(keepingSelection: true)
+            case .denied: break
+            case .unavailable(let message): notice = message
+            }
             // Brings the panel back after the prompt (no-op if the action closed it).
             settled()
         }
@@ -87,42 +117,44 @@ final class ClipboardPickerModel: PickerModel {
     /// ⌘L: marks the selected entry secret, or (after authenticating) shows it in the clear.
     private func toggleSecret() {
         guard let entry = selected else { return }
-        let reselect = { [self] (id: UUID?) in
-            reload(keepingSelection: true)
-            if let row = entries.firstIndex(where: { $0.id == id }) { cursor.select(row) }
-        }
-        guard let kind = entry.secretKind else {
-            return reselect(clipboard.setProtection(of: entry, to: .secret))
-        }
-        authorize("show \(kind.article) \(kind.displayName) in the clear") { [self] in
+        let apply = { [self] (protection: Pin.Protection) in
+            clipboard.setProtection(of: entry, to: protection)
             revealedID = nil
-            reselect(clipboard.setProtection(of: entry, to: .plain))
+            reload(keepingSelection: true)
+            if let row = entries.firstIndex(where: { $0.id == entry.id }) { cursor.select(row) }
         }
+        guard let kind = entry.secretKind else { return apply(.secret) }
+        authorize("show \(kind.article) \(kind.displayName) in the clear", for: entry) { apply(.plain) }
     }
 
     /// ⌘I: shows or hides the selected secret's value in the detail pane.
     private func toggleReveal() {
         guard let entry = selected, let kind = entry.secretKind else { return }
-        guard revealedID != entry.id else { revealedID = nil; return }
-        authorize("reveal \(kind.article) \(kind.displayName)") { [self] in
+        guard revealedID != entry.id else {
+            revealedID = nil
+            return
+        }
+        authorize("reveal \(kind.article) \(kind.displayName)", for: entry) { [self] in
             revealedID = entry.id
         }
     }
 
-    func select(row: Int) {
-        cursor.select(row)
-    }
-
     func handleKey(_ event: NSEvent) -> Bool {
-        if case .renaming(let pinID, let draft, _) = mode {
+        // While Touch ID is up, only Esc gets through (it closes the panel and cancels the prompt).
+        if isAuthenticating { return event.keyCode != KeyCode.escape }
+
+        if case .renaming(let target, let draft) = mode {
             switch event.keyCode {
             case _ where event.isReturn:
-                clipboard.rename(pin: pinID, to: draft)
-                endRenaming()
+                let pinID =
+                    switch target {
+                    case .pin(let id): clipboard.rename(pin: id, to: draft) ? id : nil
+                    case .history(let id): clipboard.pin(historyID: id, label: draft)
+                    }
+                endRenaming(selecting: pinID)
                 return true
             case KeyCode.escape:
-                undoCreatedPin()
-                endRenaming()
+                endRenaming(selecting: nil)
                 return true
             default:
                 return false
@@ -131,6 +163,7 @@ final class ClipboardPickerModel: PickerModel {
 
         if let step = event.verticalStep {
             cursor.move(by: step)
+            notice = nil
             return true
         }
         let modifiers = event.shortcutModifiers
@@ -159,7 +192,11 @@ final class ClipboardPickerModel: PickerModel {
             clipboard.togglePin(entry)
             reload(keepingSelection: true)
         case (_, [.command], "r"):
-            startRenaming()
+            switch selected {
+            case .pin(let pin): mode = .renaming(.pin(pin.id), draft: pin.label ?? "")
+            case .history(let item): mode = .renaming(.history(item.id), draft: "")
+            case nil: break
+            }
         case (_, [.command], "l"):
             toggleSecret()
         case (_, [.command], "i"):
@@ -172,35 +209,10 @@ final class ClipboardPickerModel: PickerModel {
         return true
     }
 
-    /// Renames the selected pin, pinning a history item first if needed.
-    private func startRenaming() {
-        let target: (pin: Pin, created: Bool)? =
-            switch selected {
-            case .pin(let pin): (pin, false)
-            case .history(let item):
-                clipboard.togglePin(.history(item))
-                    ? clipboard.store.pins.first { $0.text == item.text }.map { ($0, true) } : nil
-            case nil: nil
-            }
-        guard let (pin, created) = target else { return }
-        reload(keepingSelection: false)
-        if let row = entries.firstIndex(where: { $0.id == pin.id }) {
-            cursor.select(row)
-        }
-        mode = .renaming(pinID: pin.id, draft: pin.label ?? "", createdPin: created)
-    }
-
-    /// If a rename that pinned a history item is being abandoned, unpin it again.
-    private func undoCreatedPin() {
-        guard case .renaming(let pinID, _, true) = mode,
-            let pin = clipboard.store.pins.first(where: { $0.id == pinID })
-        else { return }
-        clipboard.togglePin(.pin(pin))
-    }
-
-    private func endRenaming() {
+    private func endRenaming(selecting pinID: UUID?) {
         mode = .browsing
         reload(keepingSelection: true)
+        if let row = entries.firstIndex(where: { $0.id == pinID }) { cursor.select(row) }
         focusRequest += 1
     }
 }
@@ -216,7 +228,7 @@ struct ClipboardPickerView: View {
             results
         } detail: {
             if let entry = model.selected {
-                EntryDetail(entry: entry, revealed: model.revealedID == entry.id)
+                EntryDetail(entry: entry, revealed: model.revealedID == entry.id, notice: model.notice)
             } else {
                 Color.clear
             }
@@ -287,11 +299,11 @@ struct ClipboardPickerView: View {
 
     private var labelDraft: Binding<String> {
         Binding {
-            guard case .renaming(_, let draft, _) = model.mode else { return "" }
+            guard case .renaming(_, let draft) = model.mode else { return "" }
             return draft
         } set: { draft in
-            guard case .renaming(let id, _, let created) = model.mode else { return }
-            model.mode = .renaming(pinID: id, draft: draft, createdPin: created)
+            guard case .renaming(let target, _) = model.mode else { return }
+            model.mode = .renaming(target, draft: draft)
         }
     }
 }
@@ -351,10 +363,11 @@ private struct EntryPresentation {
 private struct EntryDetail: View {
     let entry: Entry
     let revealed: Bool
+    let notice: String?
 
     var body: some View {
         if let kind = entry.secretKind, !revealed {
-            SecretDetail(entry: entry, kind: kind)
+            SecretDetail(entry: entry, kind: kind, notice: notice)
         } else {
             details
         }
@@ -409,6 +422,7 @@ private struct EntryDetail: View {
 private struct SecretDetail: View {
     let entry: Entry
     let kind: SecretKind
+    let notice: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -424,6 +438,11 @@ private struct SecretDetail: View {
                 .font(.system(size: 15, design: .monospaced))
                 .foregroundStyle(.secondary)
             Spacer()
+            if let notice {
+                Label(notice, systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.orange)
+            }
             Text(footnote)
                 .font(.system(size: 11))
                 .foregroundStyle(.tertiary)

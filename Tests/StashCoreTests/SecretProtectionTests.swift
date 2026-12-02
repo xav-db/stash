@@ -105,10 +105,62 @@ import Testing
         #expect(store.pin(historyID: UUID(), at: now) == nil)
     }
 
+    @Test func pinningASecretByTextKeepsItSecret() {
+        // The global "pin what you just copied" path pins by text, not by history id.
+        var store = ClipStore(historyLimit: 10)
+        let named = store.pin(text: "hunter22", label: "Router password", at: now)!
+        store.unpin(named.id, at: now)
+        let pinned = store.pin(text: "hunter22", at: now)!
+        #expect(pinned.protection == .secret)
+        #expect(store.history.isEmpty)
+    }
+
+    @Test func pinningFromHistoryWithAName() {
+        var store = ClipStore(historyLimit: 10)
+        store.record("zoom.us/j/1", at: now)
+        let pin = store.pin(historyID: store.history[0].id, label: "  Standup ", at: now)!
+        #expect(pin.label == "Standup")
+        #expect(store.history.isEmpty)
+    }
+
+    @Test func markingHistoryKeepsItInMemory() {
+        var store = ClipStore(historyLimit: 10)
+        store.record("hunter22", at: now)
+        store.record(key, at: now)
+        let plainID = store.history[1].id
+        let keyID = store.history[0].id
+
+        let changed1 = store.setProtection(history: plainID, to: .secret)
+        #expect(changed1)
+        #expect(store.history[1].secretKind == .markedSecret)
+        #expect(store.pins.isEmpty)  // never written to disk by marking
+
+        let changed2 = store.setProtection(history: keyID, to: .plain)
+        #expect(changed2)
+        #expect(store.history[0].secretKind == nil)
+        let changed3 = store.setProtection(history: keyID, to: .secret)
+        #expect(changed3)
+        #expect(store.history[0].secretKind == .githubToken)  // keeps its detected name
+        let changed4 = store.setProtection(history: plainID, to: .automatic)
+        #expect(changed4)
+        #expect(store.history[1].secretKind == nil)
+        let missing = store.setProtection(history: UUID(), to: .secret)
+        #expect(!missing)
+    }
+
     @Test func pinningPlainHistoryStaysAutomatic() {
         var store = ClipStore(historyLimit: 10)
         store.record("hello", at: now)
         #expect(store.pin(historyID: store.history[0].id, at: now)?.protection == .automatic)
+    }
+
+    @Test func containsFindsPinsAndHistory() {
+        var store = ClipStore(historyLimit: 10)
+        store.record("a", at: now)
+        let pin = store.pin(text: "b", at: now)!
+        #expect(store.contains(pin.id))
+        #expect(store.contains(store.history[0].id))
+        #expect(!store.contains(UUID()))
     }
 
     // MARK: History

@@ -95,7 +95,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         guard let id = sender.representedObject as? UUID,
             let pin = clipboard.store.pins.first(where: { $0.id == id })
         else { return }
-        clipboard.copy(pin.text)
+        guard let kind = pin.secretKind else { return clipboard.copy(pin.text) }
+        Task {
+            guard await secretGate.authorize("copy \(kind.article) \(kind.displayName)") == .allowed else { return }
+            clipboard.copySecret(pin.text, clearAfter: Preferences.secretClearDelay)
+        }
     }
 
     @objc private func grantAccessibility() {
@@ -107,7 +111,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         if settingsWindow == nil {
             let window = NSWindow(
                 contentViewController: NSHostingController(
-                    rootView: SettingsView(clipboard: clipboard, hotkeys: hotkeys)))
+                    rootView: SettingsView(clipboard: clipboard, hotkeys: hotkeys, gate: secretGate)))
             window.title = "Stash Settings"
             window.styleMask = [.titled, .closable]
             window.isReleasedWhenClosed = false
@@ -154,9 +158,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             header.isEnabled = false
             menu.addItem(header)
             for pin in pins.prefix(15) {
-                let entry = item(String(pin.title.prefix(60)), #selector(copyPin(_:)))
+                // Secrets show their name or kind, never their value.
+                let title = pin.secretKind.map { "🔒 " + (pin.label ?? $0.displayName) } ?? pin.title
+                let entry = item(String(title.prefix(60)), #selector(copyPin(_:)))
                 entry.representedObject = pin.id
-                entry.toolTip = String(pin.text.prefix(500))
+                entry.toolTip = pin.secretKind == nil ? String(pin.text.prefix(500)) : nil
                 menu.addItem(entry)
             }
         }

@@ -144,24 +144,23 @@ final class ClipboardController {
         }
     }
 
-    /// Marks an entry secret or not, pinning a history item first (protection is a pin setting).
-    /// Returns the pin's id. Callers authenticate before making a secret `.plain`.
-    @discardableResult
-    func setProtection(of entry: Entry, to protection: Pin.Protection) -> UUID? {
-        mutatePins { store in
-            let pin: Pin? =
-                switch entry {
-                case .pin(let pin): pin
-                case .history(let item): store.pin(historyID: item.id, at: .now)
-                }
-            guard let pin else { return nil }
-            store.setProtection(pin: pin.id, to: protection)
-            return pin.id
+    /// Marks an entry secret or not. History stays in memory (never pinned to disk by this).
+    /// Callers authenticate before making a secret `.plain`.
+    func setProtection(of entry: Entry, to protection: Pin.Protection) {
+        switch entry {
+        case .pin(let pin): mutatePins { $0.setProtection(pin: pin.id, to: protection) }
+        case .history(let item): store.setProtection(history: item.id, to: protection)
         }
     }
 
-    func rename(pin id: UUID, to label: String) {
+    @discardableResult
+    func rename(pin id: UUID, to label: String) -> Bool {
         mutatePins { $0.rename(pin: id, to: label) }
+    }
+
+    /// Pins a history item with a name. Returns the new pin's id.
+    func pin(historyID id: UUID, label: String) -> UUID? {
+        mutatePins { $0.pin(historyID: id, label: label, at: .now)?.id }
     }
 
     func movePin(_ id: UUID, by offset: Int) {

@@ -15,7 +15,17 @@ import LocalAuthentication
 final class SecretGate {
     static let gracePeriod: Duration = .seconds(5 * 60)
 
+    enum Outcome: Equatable {
+        case allowed
+        /// Cancelled or failed by the user.
+        case denied
+        /// Authentication couldn't run (e.g. no login password set); the message says why.
+        case unavailable(String)
+    }
+
     private var unlockedUntil: ContinuousClock.Instant?
+    /// The prompt in flight, so ``cancel()`` can take it down.
+    private var context: LAContext?
     private var observers: [(NotificationCenter, any NSObjectProtocol)] = []
 
     init() {
@@ -44,27 +54,45 @@ final class SecretGate {
         unlockedUntil = nil
     }
 
-    /// - Parameter reason: Completes "“Stash” is trying to …" in the system prompt,
-    ///   e.g. "paste a GitHub token".
-    func authorize(_ reason: String) async -> Bool {
-        switch Preferences.secretUnlock {
-        case .never:
-            return true
-        case .fiveMinutes:
-            if let unlockedUntil, ContinuousClock.now < unlockedUntil { return true }
-        case .everyTime:
-            break
+    /// Dismisses a prompt that is still up; its ``authorize(_:always:)`` returns `.denied`.
+    func cancel() {
+        context?.invalidate()
+        context = nil
+    }
+
+    /// - Parameters:
+    ///   - reason: Completes "“Stash” is trying to …" in the system prompt, e.g. "paste a GitHub token".
+    ///   - always: Prompt even if the preference or grace period would allow it (for weakening
+    ///     the preference itself).
+    func authorize(_ reason: String, always: Bool = false) async -> Outcome {
+        let setting = Preferences.secretUnlock
+        if !always {
+            switch setting {
+            case .never:
+                return .allowed
+            case .fiveMinutes:
+                if let unlockedUntil, ContinuousClock.now < unlockedUntil { return .allowed }
+            case .everyTime:
+                break
+            }
         }
+        cancel()
         let context = LAContext()
+        self.context = context
+        defer { if self.context === context { self.context = nil } }
         do {
             guard try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) else {
-                return false
+                return .denied
             }
+        } catch let error as LAError
+            where [.userCancel, .appCancel, .systemCancel, .authenticationFailed, .userFallback].contains(error.code)
+        {
+            return .denied
         } catch {
-            // Cancelled, failed, or no way to authenticate: never fall through to the secret.
-            return false
+            // Never fall through to the secret.
+            return .unavailable("Can't ask for Touch ID or your password: \(error.localizedDescription)")
         }
-        unlockedUntil = ContinuousClock.now + Self.gracePeriod
-        return true
+        if setting == .fiveMinutes { unlockedUntil = ContinuousClock.now + Self.gracePeriod }
+        return .allowed
     }
 }

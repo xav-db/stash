@@ -5,6 +5,7 @@ import SwiftUI
 struct SettingsView: View {
     let clipboard: ClipboardController
     let hotkeys: HotkeyCenter
+    let gate: SecretGate
 
     @AppStorage(Preferences.Key.historyLimit) private var historyLimit = 200
     @AppStorage(Preferences.Key.autoPaste) private var autoPaste = true
@@ -49,14 +50,14 @@ struct SettingsView: View {
                 }
             }
             Section("Secrets") {
-                Picker("Ask for Touch ID to paste or reveal", selection: $secretUnlock) {
+                Picker("Ask for Touch ID to paste or reveal", selection: secretUnlockSetting) {
                     ForEach(Preferences.SecretUnlock.allCases) { Text($0.title).tag($0) }
                 }
                 Stepper(
                     "Clear pasted secrets after \(secretClearSeconds)s", value: $secretClearSeconds,
                     in: Preferences.secretClearRange, step: 5)
                 Text(
-                    "Keys, tokens and passwords are hidden in history and pins, as are pins whose name says secret (\u{201C}Wi-Fi password\u{201D}). ⌘L marks or unmarks one; ⌘I reveals it. Secrets leave history after 10 minutes."
+                    "Keys, tokens and passwords are hidden in history and pins, as are pins whose name says secret (\u{201C}Wi-Fi password\u{201D}). ⌘L marks or unmarks one; ⌘I reveals it. Secrets leave history after 10 minutes. Pinned secrets are hidden in Stash but stored in the pins file like other pins."
                 )
                 .font(.caption).foregroundStyle(.secondary)
             }
@@ -84,6 +85,25 @@ struct SettingsView: View {
         // Approval happens in System Settings; re-read when the user comes back.
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
             loginRevision += 1
+        }
+    }
+
+    /// Weakening the check (fewer prompts) needs authentication itself, so someone at an unlocked
+    /// Mac can't switch it off to get at the secrets.
+    private var secretUnlockSetting: Binding<Preferences.SecretUnlock> {
+        Binding {
+            secretUnlock
+        } set: { newValue in
+            let order: [Preferences.SecretUnlock] = [.everyTime, .fiveMinutes, .never]
+            guard order.firstIndex(of: newValue)! > order.firstIndex(of: secretUnlock)! else {
+                secretUnlock = newValue
+                return
+            }
+            Task {
+                guard await gate.authorize("change when Stash asks for Touch ID", always: true) == .allowed
+                else { return }
+                secretUnlock = newValue
+            }
         }
     }
 
