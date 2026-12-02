@@ -1,0 +1,22 @@
+{
+  "name": "stash-launch-video",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "soundtrack": "node scripts/soundtrack.mjs",
+    "studio": "remotion studio src/index.ts",
+    "still": "remotion still src/index.ts StashLaunch",
+    "render": "npm run soundtrack && remotion render src/index.ts StashLaunch out/stash-launch.mp4 --codec h264 --crf 16 --gl=angle",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@remotion/cli": "4.0.542",
+    "react": "19.2.9",
+    "react-dom": "19.2.9",
+    "remotion": "4.0.542"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.0",
+    "typescript": "5.9.3"
+  }
+}

@@ -1,0 +1,263 @@
+{
+  "fps": 30,
+  "durationSeconds": 62,
+  "scenes": {
+    "coldOpen": [
+      0,
+      3
+    ],
+    "monday": [
+      3,
+      14
+    ],
+    "tuesdayCard": [
+      14,
+      15.5
+    ],
+    "investigation": [
+      15.5,
+      29
+    ],
+    "wednesdayCard": [
+      29,
+      30.5
+    ],
+    "onePassword": [
+      30.5,
+      44
+    ],
+    "twistCard": [
+      44,
+      45
+    ],
+    "fridge": [
+      45,
+      49
+    ],
+    "payoff": [
+      49,
+      55
+    ],
+    "outro": [
+      55,
+      62
+    ]
+  },
+  "keys": [
+    {
+      "at": 6.0,
+      "keys": [
+        "⌥",
+        "⌘",
+        "V"
+      ]
+    },
+    {
+      "at": 7.6,
+      "keys": [
+        "⏎"
+      ]
+    },
+    {
+      "at": 13.0,
+      "keys": [
+        "⌘",
+        "C"
+      ]
+    },
+    {
+      "at": 16.0,
+      "keys": [
+        "⌥",
+        "⌘",
+        "V"
+      ]
+    },
+    {
+      "at": 20.5,
+      "keys": [
+        "g",
+        "a",
+        "r",
+        "y"
+      ],
+      "typing": true
+    },
+    {
+      "at": 22.4,
+      "keys": [
+        "⌫"
+      ]
+    },
+    {
+      "at": 23.0,
+      "keys": [
+        "⌘",
+        "P"
+      ]
+    },
+    {
+      "at": 23.8,
+      "keys": [
+        "⌘",
+        "R"
+      ]
+    },
+    {
+      "at": 25.2,
+      "keys": [
+        "⏎"
+      ]
+    },
+    {
+      "at": 25.8,
+      "keys": [
+        "⌘",
+        "P"
+      ]
+    },
+    {
+      "at": 26.4,
+      "keys": [
+        "⌘",
+        "R"
+      ]
+    },
+    {
+      "at": 27.8,
+      "keys": [
+        "⏎"
+      ]
+    },
+    {
+      "at": 31.5,
+      "keys": [
+        "⌥",
+        "⌘",
+        "P"
+      ]
+    },
+    {
+      "at": 32.3,
+      "keys": [
+        "f",
+        "r",
+        "i",
+        "d",
+        "g",
+        "e"
+      ],
+      "typing": true
+    },
+    {
+      "at": 34.0,
+      "keys": [
+        "⇥"
+      ]
+    },
+    {
+      "at": 35.0,
+      "keys": [
+        "⏎"
+      ]
+    },
+    {
+      "at": 37.5,
+      "keys": [
+        "⌘",
+        "V"
+      ]
+    },
+    {
+      "at": 50.5,
+      "keys": [
+        "⌥",
+        "⌘",
+        "V"
+      ]
+    },
+    {
+      "at": 51.3,
+      "keys": [
+        "↓",
+        "↓"
+      ]
+    },
+    {
+      "at": 52.0,
+      "keys": [
+        "⏎"
+      ]
+    }
+  ],
+  "captions": [
+    {
+      "from": 6.0,
+      "to": 9.0,
+      "title": "Clipboard history",
+      "detail": "⌥⌘V, then ⏎ to paste"
+    },
+    {
+      "from": 16.0,
+      "to": 20.3,
+      "title": "Everything you copy",
+      "detail": "kept in memory, never on disk"
+    },
+    {
+      "from": 20.5,
+      "to": 22.8,
+      "title": "Search it all",
+      "detail": "just start typing"
+    },
+    {
+      "from": 23.0,
+      "to": 28.5,
+      "title": "Pin and name",
+      "detail": "⌘P to pin · ⌘R to name"
+    },
+    {
+      "from": 31.5,
+      "to": 35.3,
+      "title": "1Password, any field",
+      "detail": "⌥⌘P · ⇥ for every field"
+    },
+    {
+      "from": 36.3,
+      "to": 38.6,
+      "title": "One-time code, right after",
+      "detail": "ready the moment the password lands"
+    },
+    {
+      "from": 38.8,
+      "to": 42.5,
+      "title": "Secrets never hit history",
+      "detail": "concealed and auto-cleared"
+    }
+  ],
+  "stingers": [
+    {
+      "at": 14.0,
+      "kind": "card"
+    },
+    {
+      "at": 29.0,
+      "kind": "card"
+    },
+    {
+      "at": 38.3,
+      "kind": "unlock"
+    },
+    {
+      "at": 44.0,
+      "kind": "twist"
+    },
+    {
+      "at": 52.2,
+      "kind": "punch"
+    },
+    {
+      "at": 55.0,
+      "kind": "outro"
+    }
+  ]
+}
