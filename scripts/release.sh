@@ -27,10 +27,22 @@ app="build/Stash.app"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
+# STASH_NOTARY_KEYCHAIN points at a non-default keychain holding the profile (used by CI).
+notary_auth=(--keychain-profile "$profile" ${STASH_NOTARY_KEYCHAIN:+--keychain "$STASH_NOTARY_KEYCHAIN"})
+
+# Submits and waits. On anything but Accepted, prints Apple's log (which lists exactly what
+# was rejected) and fails, rather than surfacing later as an opaque stapler error.
 notarize() {
-    # STASH_NOTARY_KEYCHAIN points at a non-default keychain holding the profile (used by CI).
-    xcrun notarytool submit "$1" --keychain-profile "$profile" \
-        ${STASH_NOTARY_KEYCHAIN:+--keychain "$STASH_NOTARY_KEYCHAIN"} --wait
+    local result id status
+    result="$(xcrun notarytool submit "$1" "${notary_auth[@]}" --wait --output-format json)" || true
+    id="$(plutil -extract id raw -o - - <<<"$result" 2>/dev/null || true)"
+    status="$(plutil -extract status raw -o - - <<<"$result" 2>/dev/null || true)"
+    echo "notarization of $(basename "$1"): ${status:-unknown} (${id:-no id})"
+    if [[ "$status" != "Accepted" ]]; then
+        echo "$result" >&2
+        [[ -n "$id" ]] && xcrun notarytool log "$id" "${notary_auth[@]}" >&2
+        exit 1
+    fi
 }
 
 # 1. Notarize the app itself and staple its ticket, so it opens offline once installed.
@@ -44,7 +56,12 @@ mkdir "$work/dmg"
 cp -R "$app" "$work/dmg/"
 ln -s /Applications "$work/dmg/Applications"
 rm -f "$dmg"
-hdiutil create -volname "Stash" -srcfolder "$work/dmg" -fs APFS -format ULFO -ov "$dmg" >/dev/null
+# hdiutil intermittently fails with "Resource busy" while the system scans fresh files.
+for attempt in 1 2 3 4 5; do
+    hdiutil create -volname "Stash" -srcfolder "$work/dmg" -fs APFS -format ULFO -ov "$dmg" >/dev/null && break
+    [[ $attempt == 5 ]] && { echo "error: hdiutil create failed" >&2; exit 1; }
+    sleep $((attempt * 3))
+done
 codesign --force --timestamp --sign "$identity" "$dmg"
 notarize "$dmg"
 xcrun stapler staple "$dmg"
@@ -52,5 +69,13 @@ xcrun stapler staple "$dmg"
 # 3. Verify exactly what a downloader's Gatekeeper will check.
 spctl --assess --type execute --verbose "$app"
 spctl --assess --type open --context context:primary-signature --verbose "$dmg"
-shasum -a 256 "$dmg"
+sha="$(shasum -a 256 "$dmg" | awk '{print $1}')"
+
+# The Homebrew cask for this exact build; copy to xav-db/homebrew-tap as Casks/stash.rb.
+sed -e "s/^  version \".*\"/  version \"$version\"/" -e "s/^  sha256 \".*\"/  sha256 \"$sha\"/" \
+    packaging/homebrew/stash.rb >build/stash.rb
+grep -q "$sha" build/stash.rb || { echo "error: failed to fill in build/stash.rb" >&2; exit 1; }
+
 echo "Release ready: $dmg"
+echo "  sha256: $sha"
+echo "  cask:   build/stash.rb"

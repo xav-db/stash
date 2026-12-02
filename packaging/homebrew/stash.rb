@@ -1,5 +1,5 @@
-# Homebrew cask for Stash. Lives in the xav-db/homebrew-tap repository as Casks/stash.rb;
-# update `version` and `sha256` (printed by scripts/release.sh) for each release.
+# Homebrew cask template for Stash. scripts/release.sh writes build/stash.rb with the real
+# version and sha256 for each release; that file goes in xav-db/homebrew-tap as Casks/stash.rb.
 cask "stash" do
   version "1.0.0"
   sha256 "REPLACE_WITH_DMG_SHA256"
