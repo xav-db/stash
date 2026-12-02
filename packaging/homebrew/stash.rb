@@ -1,7 +1,7 @@
 # Homebrew cask template for Stash. scripts/release.sh writes build/stash.rb with the real
 # version and sha256 for each release; that file goes in xav-db/homebrew-tap as Casks/stash.rb.
 cask "stash" do
-  version "1.0.0"
+  version "1.1.0"
   sha256 "REPLACE_WITH_DMG_SHA256"
 
   url "https://github.com/xav-db/stash/releases/download/v#{version}/Stash-#{version}.dmg"
