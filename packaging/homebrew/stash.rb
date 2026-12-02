@@ -9,7 +9,7 @@ cask "stash" do
   desc "Keyboard-driven clipboard manager with pins and 1Password integration"
   homepage "https://github.com/xav-db/stash"
 
-  depends_on macos: ">= :tahoe"
+  depends_on macos: :tahoe
 
   app "Stash.app"
 
