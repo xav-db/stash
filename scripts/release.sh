@@ -34,7 +34,9 @@ app="build/Stash.app"
 if [[ -n "${STASH_RESUME_SUBMISSION:-}" ]]; then
     built_version="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$app/Contents/Info.plist")"
     [[ "$built_version" == "$version" ]] || { echo "error: $app is $built_version, not $version" >&2; exit 1; }
-    codesign -dvv "$app" 2>&1 | grep -q "^Authority=Developer ID Application:" \
+    # Capture first: with pipefail, `grep -q` exiting early would fail codesign with SIGPIPE.
+    signature="$(codesign -dvv "$app" 2>&1)"
+    [[ "$signature" == *$'\n'"Authority=Developer ID Application:"* ]] \
         || { echo "error: $app is not Developer ID signed" >&2; exit 1; }
     echo "Resuming with existing $app and submission $STASH_RESUME_SUBMISSION"
 else
