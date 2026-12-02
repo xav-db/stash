@@ -1,7 +1,7 @@
 // Synthesizes public/soundtrack.wav from src/timeline.json. Deterministic: same timeline, same audio.
 //
 // Music: a warm filtered-saw pad, sub bass, an FM electric-piano arpeggio and soft drums in D major at
-// 100 bpm, arranged around the video's sections (intro → demo → breakdown → outro). Effects: soft key
+// 100 bpm, arranged around the video's sections (demo → breakdown → outro). Effects: soft key
 // ticks for every keystroke on screen (typing in step with the text), whooshes on scene changes and
 // bell chimes on moments. Everything goes through a stereo reverb, then a high-pass, loudness
 // normalisation and a look-ahead peak limiter, so nothing is harsh, clicks or clips.
@@ -269,7 +269,6 @@ for (const cue of timeline.cues) {
   if (cue.kind === "whoosh") whoosh(cue.at);
   if (cue.kind === "pop") [81, 86].forEach((m, k) => bell(cue.at + k * 0.07, m, 0.05, k ? 0.3 : -0.3, 5));
   if (cue.kind === "success") [74, 78, 81, 86].forEach((m, k) => bell(cue.at + k * 0.08, m, 0.055, (k - 1.5) * 0.25, 3));
-  if (cue.kind === "intro") [62, 69, 74, 78, 81].forEach((m, k) => bell(cue.at + k * 0.16, m, 0.05, (k - 2) * 0.2, 1.4));
   if (cue.kind === "outro") {
     whoosh(cue.at, 0.18);
     [74, 78, 81, 85, 86, 90].forEach((m, k) => bell(cue.at + 0.3 + k * 0.11, m, 0.045, (k - 2.5) * 0.2, 1.2));

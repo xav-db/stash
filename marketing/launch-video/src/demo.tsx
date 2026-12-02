@@ -28,31 +28,6 @@ const sync: Row = { id: "sync", icon: "link", tint: blue, title: "zoom.us/j/8812
 
 const numbered = (rows: Row[]) => rows.map((r, i) => ({ ...r, accessory: i < 9 ? `⌘${i + 1}` : undefined }));
 
-// MARK: Intro
-
-export const Intro: React.FC = () => {
-  const frame = useCurrentFrame();
-  if (frame > f(4.2)) return null;
-  const icon = rise(frame, 0.3, 0.7);
-  const name = rise(frame, 0.9, 0.5);
-  const tag = rise(frame, 1.4, 0.5);
-  const out = rise(frame, 3.5, 0.6);
-  return (
-    <AbsoluteFill
-      style={{
-        background: "radial-gradient(900px 520px at 50% 10%, #16203a, #050608 70%)", alignItems: "center",
-        justifyContent: "center", fontFamily: font, color: "white", opacity: 1 - out,
-      }}
-    >
-      <div style={{ transform: `scale(${1 + out * 0.15})`, display: "flex", flexDirection: "column", alignItems: "center" }}>
-        <Img src={staticFile("icon.png")} style={{ width: 200, height: 200, opacity: icon, transform: `translateY(${(1 - icon) * 30}px) scale(${0.8 + 0.2 * icon})` }} />
-        <div style={{ fontSize: 96, fontWeight: 700, letterSpacing: -3, marginTop: 6, opacity: name }}>Stash</div>
-        <div style={{ fontSize: 34, opacity: 0.65 * tag, marginTop: 2 }}>Your clipboard, remembered.</div>
-      </div>
-    </AbsoluteFill>
-  );
-};
-
 // MARK: History, search, pins (one continuous desktop)
 
 const chatMessages: Message[] = [

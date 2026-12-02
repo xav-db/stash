@@ -80,7 +80,9 @@ export const StashPanel: React.FC<{
   detail: React.ReactNode;
   hints: [string, string][];
   scale?: number;
-}> = ({ open, close, searchIcon, searchTint, query, placeholder, rows, selected, dimList, detail, hints, scale = 1.32 }) => {
+  /** Vertical centre of the panel. */
+  top?: string;
+}> = ({ open, close, searchIcon, searchTint, query, placeholder, rows, selected, dimList, detail, hints, scale = 1.32, top = "47%" }) => {
   const frame = useCurrentFrame();
   if (frame < f(open) || frame > f(close) + 6) return null;
   const appear = rise(frame, open, 0.28);
@@ -92,7 +94,7 @@ export const StashPanel: React.FC<{
   return (
     <div
       style={{
-        position: "absolute", left: "50%", top: "47%", width: 860, height: 560, opacity, fontFamily: font, color: "white",
+        position: "absolute", left: "50%", top, width: 860, height: 560, opacity, fontFamily: font, color: "white",
         transform: `translate(-50%, -50%) scale(${s})`, display: "flex", flexDirection: "column", gap: 12, padding: 18,
       }}
     >
