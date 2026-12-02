@@ -10,6 +10,24 @@ enum Preferences {
         static let opPath = "opPath"
         static let copyCodeAfterPassword = "copyCodeAfterPassword"
         static let onePasswordRecents = "onePasswordRecentItemIDs"
+        static let secretUnlock = "secretUnlock"
+    }
+
+    /// When to ask for Touch ID before pasting or revealing a secret from history or pins.
+    enum SecretUnlock: String, CaseIterable, Identifiable {
+        case everyTime
+        case fiveMinutes
+        case never
+
+        var id: Self { self }
+
+        var title: String {
+            switch self {
+            case .everyTime: "Every time"
+            case .fiveMinutes: "Once every 5 minutes"
+            case .never: "Never"
+            }
+        }
     }
 
     static let historyLimitRange = 10...1000
@@ -22,6 +40,7 @@ enum Preferences {
             Key.secretClearSeconds: 30,
             Key.opPath: "",
             Key.copyCodeAfterPassword: true,
+            Key.secretUnlock: SecretUnlock.fiveMinutes.rawValue,
         ])
     }
 
@@ -35,6 +54,10 @@ enum Preferences {
 
     static var secretClearDelay: Duration {
         .seconds(UserDefaults.standard.integer(forKey: Key.secretClearSeconds).clamped(to: secretClearRange))
+    }
+
+    static var secretUnlock: SecretUnlock {
+        UserDefaults.standard.string(forKey: Key.secretUnlock).flatMap(SecretUnlock.init(rawValue:)) ?? .fiveMinutes
     }
 
     static var copyCodeAfterPassword: Bool {

@@ -11,6 +11,7 @@ struct SettingsView: View {
     @AppStorage(Preferences.Key.secretClearSeconds) private var secretClearSeconds = 30
     @AppStorage(Preferences.Key.opPath) private var opPath = ""
     @AppStorage(Preferences.Key.copyCodeAfterPassword) private var copyCodeAfterPassword = true
+    @AppStorage(Preferences.Key.secretUnlock) private var secretUnlock = Preferences.SecretUnlock.fiveMinutes
     /// SMAppService is the source of truth; bumped after each change to re-read its status.
     @State private var loginRevision = 0
     @State private var loginError: String?
@@ -36,9 +37,6 @@ struct SettingsView: View {
                 Stepper(
                     "Keep last \(historyLimit) items", value: $historyLimit, in: Preferences.historyLimitRange,
                     step: 10)
-                Stepper(
-                    "Clear 1Password secrets after \(secretClearSeconds)s", value: $secretClearSeconds,
-                    in: Preferences.secretClearRange, step: 5)
                 Toggle("Launch at login", isOn: launchAtLogin)
                 if loginStatus == .requiresApproval {
                     HStack {
@@ -49,6 +47,18 @@ struct SettingsView: View {
                 if let loginError {
                     Text(loginError).font(.caption).foregroundStyle(.red)
                 }
+            }
+            Section("Secrets") {
+                Picker("Ask for Touch ID to paste or reveal", selection: $secretUnlock) {
+                    ForEach(Preferences.SecretUnlock.allCases) { Text($0.title).tag($0) }
+                }
+                Stepper(
+                    "Clear pasted secrets after \(secretClearSeconds)s", value: $secretClearSeconds,
+                    in: Preferences.secretClearRange, step: 5)
+                Text(
+                    "Keys, tokens and passwords are hidden in history and pins, as are pins whose name says secret (\u{201C}Wi-Fi password\u{201D}). ⌘L marks or unmarks one; ⌘I reveals it. Secrets leave history after 10 minutes."
+                )
+                .font(.caption).foregroundStyle(.secondary)
             }
             Section("1Password") {
                 Toggle("After pasting a password, copy its one-time code", isOn: $copyCodeAfterPassword)

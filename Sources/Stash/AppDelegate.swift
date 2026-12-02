@@ -6,7 +6,8 @@ import SwiftUI
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
     private let clipboard = ClipboardController()
     private let hotkeys = HotkeyCenter()
-    private lazy var clipboardModel = ClipboardPickerModel(clipboard: clipboard)
+    private let secretGate = SecretGate()
+    private lazy var clipboardModel = ClipboardPickerModel(clipboard: clipboard, gate: secretGate)
     private lazy var onePasswordModel = OnePasswordPickerModel(clipboard: clipboard)
     private lazy var clipboardPanel = PickerPanelController(
         model: clipboardModel, size: NSSize(width: 860, height: 560)

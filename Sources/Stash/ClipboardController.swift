@@ -48,6 +48,8 @@ final class ClipboardController {
     // MARK: Pasteboard
 
     private func poll() {
+        // Checked without mutating first, so observers only hear about real changes.
+        if store.hasExpiredSecrets(now: .now) { store.expireSecrets(now: .now) }
         let changeCount = pasteboard.changeCount
         guard changeCount != lastChangeCount else { return }
         lastChangeCount = changeCount
@@ -139,6 +141,22 @@ final class ClipboardController {
         switch entry {
         case .pin(let pin): mutatePins { $0.unpin(pin.id, at: .now) }
         case .history(let item): mutatePins { $0.pin(historyID: item.id, at: .now) } != nil
+        }
+    }
+
+    /// Marks an entry secret or not, pinning a history item first (protection is a pin setting).
+    /// Returns the pin's id. Callers authenticate before making a secret `.plain`.
+    @discardableResult
+    func setProtection(of entry: Entry, to protection: Pin.Protection) -> UUID? {
+        mutatePins { store in
+            let pin: Pin? =
+                switch entry {
+                case .pin(let pin): pin
+                case .history(let item): store.pin(historyID: item.id, at: .now)
+                }
+            guard let pin else { return nil }
+            store.setProtection(pin: pin.id, to: protection)
+            return pin.id
         }
     }
 
