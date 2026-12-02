@@ -121,9 +121,7 @@ public enum SecretDetector {
     /// punctuation and camelCase, so "API key", "db_password" and "wifiPW" match but "Keynote",
     /// "passport", "bypass" and "monkey" don't.
     public static func nameSuggestsSecret(_ name: String) -> Bool {
-        let words = words(in: name)
-        return words.contains { secretWords.contains($0) || strongSuffixes.contains(where: $0.hasSuffix) }
-            || zip(words, words.dropFirst()).contains { keyQualifiers.contains($0) && ["key", "keys"].contains($1) }
+        words(in: name).contains { secretWords.contains($0) || strongSuffixes.contains(where: $0.hasSuffix) }
     }
 
     // MARK: Names
@@ -138,11 +136,6 @@ public enum SecretDetector {
     /// Glued-together forms ("dbpassword", "authtoken"). "key" is deliberately not here:
     /// "monkey", "turkey" and "hockey" end in it.
     static let strongSuffixes = ["password", "passwd", "passphrase", "secret", "token", "apikey"]
-    /// Words that make a following "key" a secret.
-    static let keyQualifiers: Set<String> = [
-        "api", "access", "secret", "private", "signing", "encryption", "client", "master", "license", "app",
-        "account", "shared", "service", "role", "auth", "admin", "server", "webhook", "ssh", "deploy",
-    ]
 
     /// Lowercased words, split on anything that isn't a letter or digit and on camelCase humps.
     static func words(in name: String) -> [String] {
@@ -238,15 +231,13 @@ public enum SecretDetector {
         }
     }
 
+    /// Amex (15 digits: 34, 37); Visa, Mastercard and Discover (16 digits). `cardShape` only
+    /// yields 15 or 16 digits.
     private static func isCardPrefix(_ digits: [Int]) -> Bool {
         let two = digits.prefix(2).reduce(0) { $0 * 10 + $1 }
         let four = digits.prefix(4).reduce(0) { $0 * 10 + $1 }
-        return switch digits.count {
-        case 15: two == 34 || two == 37
-        case 16:
-            digits[0] == 4 || (51...55).contains(two) || (2221...2720).contains(four) || four == 6011 || two == 65
-        default: false
-        }
+        guard digits.count == 16 else { return two == 34 || two == 37 }
+        return digits[0] == 4 || (51...55).contains(two) || (2221...2720).contains(four) || four == 6011 || two == 65
     }
 
     static func luhn(_ digits: [Int]) -> Bool {
@@ -331,8 +322,8 @@ public enum SecretDetector {
             token.wholeMatch(of: hashPrefix) == nil,
             // "=" only as base64 padding, not KEY=value; "/" as in base64, not branch/paths with
             // words; and at most one dot, which rules out versions and host names.
-            !token.drop { $0 != "=" }.contains { $0 != "=" },
-            !(token.contains("/") && token.contains { "-_".contains($0) }),
+            !token.drop(while: { $0 != "=" }).contains(where: { $0 != "=" }),
+            !(token.contains("/") && token.contains(where: { "-_".contains($0) })),
             token.filter({ $0 == "." }).count <= 1
         else { return false }
         guard token.contains(where: \.isUppercase), token.contains(where: \.isLowercase),

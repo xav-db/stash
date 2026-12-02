@@ -130,22 +130,42 @@ import Testing
         let plainID = store.history[1].id
         let keyID = store.history[0].id
 
-        let changed1 = store.setProtection(history: plainID, to: .secret)
+        let changed1 = store.setProtection(history: plainID, to: .secret, at: now)
         #expect(changed1)
         #expect(store.history[1].secretKind == .markedSecret)
         #expect(store.pins.isEmpty)  // never written to disk by marking
 
-        let changed2 = store.setProtection(history: keyID, to: .plain)
+        let changed2 = store.setProtection(history: keyID, to: .plain, at: now)
         #expect(changed2)
         #expect(store.history[0].secretKind == nil)
-        let changed3 = store.setProtection(history: keyID, to: .secret)
+        let changed3 = store.setProtection(history: keyID, to: .secret, at: now)
         #expect(changed3)
         #expect(store.history[0].secretKind == .githubToken)  // keeps its detected name
-        let changed4 = store.setProtection(history: plainID, to: .automatic)
+        let changed4 = store.setProtection(history: plainID, to: .automatic, at: now)
         #expect(changed4)
         #expect(store.history[1].secretKind == nil)
-        let missing = store.setProtection(history: UUID(), to: .secret)
+        let missing = store.setProtection(history: UUID(), to: .secret, at: now)
         #expect(!missing)
+    }
+
+    @Test func markingAnOldItemSecretDoesNotExpireIt() {
+        var store = ClipStore(historyLimit: 10)
+        store.record("hunter22", at: now)
+        let marked = now.addingTimeInterval(15 * 60)
+        store.setProtection(history: store.history[0].id, to: .secret, at: marked)
+        store.expireSecrets(now: marked.addingTimeInterval(1))
+        #expect(store.history.count == 1)
+        store.expireSecrets(now: marked.addingTimeInterval(ClipStore.secretLifetime))
+        #expect(store.history.isEmpty)
+    }
+
+    @Test func pinningAnUnmarkedItemKeepsItVisible() {
+        var store = ClipStore(historyLimit: 10)
+        store.record(key, at: now)
+        store.setProtection(history: store.history[0].id, to: .plain, at: now)
+        let pin = store.pin(historyID: store.history[0].id, at: now)!
+        #expect(pin.protection == .plain)
+        #expect(pin.secretKind == nil)
     }
 
     @Test func pinningPlainHistoryStaysAutomatic() {
@@ -212,6 +232,11 @@ import Testing
         #expect(store.entries(matching: "github token").map(\.text) == [key])
         #expect(store.entries(matching: "router").map(\.text) == ["hunter22"])
         #expect(store.entries(matching: "secret").map(\.text) == ["hunter22"])
+        // An unnamed secret pin is found by its kind; Entry reports the pin's kind.
+        store.pin(text: fake("np" + "m_", 36), at: now)
+        let npm = store.entries(matching: "npm token")
+        #expect(npm.count == 1)
+        #expect(npm.first?.secretKind == .npmToken)
     }
 
     // MARK: Persistence

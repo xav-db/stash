@@ -12,6 +12,7 @@
 - **Pins**: keep meeting links, profile URLs and snippets forever, with optional names.
 - **1Password**: paste passwords, usernames, one-time codes or *any* field (API keys, connection strings, SSH keys) without leaving the keyboard. After a password, the item's one-time code is ready for the 2FA prompt.
 - **Secure by default**: passwords from 1Password and other managers never enter history, are kept off Universal Clipboard and are cleared automatically. History lives in memory only.
+- **Hidden secrets**: anything that looks like an API key, token, password, private key or card number, and any pin whose name says so ("Wi-Fi password"), shows as dots. Pasting or revealing it asks for Touch ID.
 
 ## Install
 
@@ -41,7 +42,7 @@ Requires macOS 26 (Tahoe) or later.
 
 All three can be changed in Settings.
 
-**Clipboard history:** ⏎ paste · ⇧⏎ copy only · ⌘1–9 quick pick · ⌘P pin/unpin · ⌘R name a pin · ⌥⌘↑↓ reorder pins · ⌘⌫ delete · esc close
+**Clipboard history:** ⏎ paste · ⇧⏎ copy only · ⌘1–9 quick pick · ⌘P pin/unpin · ⌘R name a pin · ⌘L mark/unmark secret · ⌘I reveal a secret · ⌥⌘↑↓ reorder pins · ⌘⌫ delete · esc close
 
 **1Password:** ⏎ password · ⌘U username · ⌘O one-time code · ⇥ all fields (↑↓ ⏎) · ⇧ copy only · ⌘R refresh
 
@@ -50,6 +51,7 @@ All three can be changed in Settings.
 - History is kept in memory only and is gone when Stash quits.
 - Pins are stored in `~/Library/Application Support/Stash/pins.json`, readable only by you.
 - Copies marked as secret (`org.nspasteboard.ConcealedType`) and copies made in password managers are never recorded.
+- Secrets Stash detects stay hidden on screen. Pasting, revealing or unmarking one asks for Touch ID (or your password); by default once every 5 minutes, re-armed when the screen locks. They leave history after 10 minutes and are cleared from the clipboard after pasting. Detection runs on your Mac only. Pinned secrets are hidden in Stash but stored in the pins file like other pins.
 - 1Password access goes through the official `op` CLI and 1Password's own Touch ID / unlock prompt. Stash never sees your 1Password credentials, reads one field at a time, and never writes secrets to disk.
 
 ## Build from source

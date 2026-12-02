@@ -97,8 +97,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         else { return }
         guard let kind = pin.secretKind else { return clipboard.copy(pin.text) }
         Task {
-            guard await secretGate.authorize("copy \(kind.article) \(kind.displayName)") == .allowed else { return }
-            clipboard.copySecret(pin.text, clearAfter: Preferences.secretClearDelay)
+            switch await secretGate.authorize("copy \(kind.article) \(kind.displayName)") {
+            case .allowed: clipboard.copySecret(pin.text, clearAfter: Preferences.secretClearDelay)
+            case .denied: break
+            case .unavailable(let message):
+                let alert = NSAlert()
+                alert.messageText = "Couldn't copy the secret"
+                alert.informativeText = message
+                alert.runModal()
+            }
         }
     }
 

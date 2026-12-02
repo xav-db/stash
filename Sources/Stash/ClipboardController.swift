@@ -149,7 +149,7 @@ final class ClipboardController {
     func setProtection(of entry: Entry, to protection: Pin.Protection) {
         switch entry {
         case .pin(let pin): mutatePins { $0.setProtection(pin: pin.id, to: protection) }
-        case .history(let item): store.setProtection(history: item.id, to: protection)
+        case .history(let item): store.setProtection(history: item.id, to: protection, at: .now)
         }
     }
 

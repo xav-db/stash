@@ -205,12 +205,13 @@ public struct ClipStore: Sendable {
             if let label { pins[index].label = label }
             return pins[index]
         }
-        // A history item that is secret only because of a former pin's name or a manual mark
-        // stays secret as a pin.
-        let wasSecret = history.contains { $0.text == text && $0.secretKind != nil }
+        // Pinning keeps the history item's state: secret only because of a former pin's name or
+        // a manual mark stays secret; unmarked by hand (⌘L) stays visible.
+        let item = history.first { $0.text == text }
         history.removeAll { $0.text == text }
         var pin = Pin(text: text, label: label, createdAt: date)
-        if wasSecret && pin.secretKind == nil { pin.protection = .secret }
+        if let item, item.secretKind != nil, pin.secretKind == nil { pin.protection = .secret }
+        if let item, item.secretKind == nil, pin.secretKind != nil { pin.protection = .plain }
         pins.append(pin)
         return pin
     }
@@ -282,10 +283,12 @@ public struct ClipStore: Sendable {
     }
 
     /// Marks a history item secret (`.secret`), visible (`.plain`) or back to detection
-    /// (`.automatic`), in memory only. Returns `false` if `id` is not in history.
+    /// (`.automatic`), in memory only. Returns `false` if `id` is not in history. Marking an item
+    /// secret starts its ``secretLifetime`` at `now`, so an old item isn't dropped on the spot.
     @discardableResult
-    public mutating func setProtection(history id: UUID, to protection: Pin.Protection) -> Bool {
+    public mutating func setProtection(history id: UUID, to protection: Pin.Protection, at now: Date) -> Bool {
         guard let index = history.firstIndex(where: { $0.id == id }) else { return false }
+        if protection == .secret { history[index].copiedAt = now }
         let detected = SecretDetector.kind(of: history[index].text)
         history[index].secretKind =
             switch protection {

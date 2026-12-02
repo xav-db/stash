@@ -62,9 +62,10 @@ final class ClipboardPickerModel: PickerModel {
         // pending authentication.
         mode = .browsing
         revealedID = nil
+        // Only take down a prompt this picker started (the menu or Settings may have one up).
+        if isAuthenticating { gate.cancel() }
         authTask?.cancel()
         authTask = nil
-        gate.cancel()
         isAuthenticating = false
     }
 
@@ -151,6 +152,8 @@ final class ClipboardPickerModel: PickerModel {
                     case .pin(let id): clipboard.rename(pin: id, to: draft) ? id : nil
                     case .history(let id): clipboard.pin(historyID: id, label: draft)
                     }
+                // The item can leave history while being named (expiry, history limit).
+                if pinID == nil { NSSound.beep() }
                 endRenaming(selecting: pinID)
                 return true
             case KeyCode.escape:

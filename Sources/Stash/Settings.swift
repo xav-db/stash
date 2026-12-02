@@ -16,6 +16,7 @@ struct SettingsView: View {
     /// SMAppService is the source of truth; bumped after each change to re-read its status.
     @State private var loginRevision = 0
     @State private var loginError: String?
+    @State private var secretUnlockError: String?
 
     var body: some View {
         Form {
@@ -52,6 +53,9 @@ struct SettingsView: View {
             Section("Secrets") {
                 Picker("Ask for Touch ID to paste or reveal", selection: secretUnlockSetting) {
                     ForEach(Preferences.SecretUnlock.allCases) { Text($0.title).tag($0) }
+                }
+                if let secretUnlockError {
+                    Text(secretUnlockError).font(.caption).foregroundStyle(.red)
                 }
                 Stepper(
                     "Clear pasted secrets after \(secretClearSeconds)s", value: $secretClearSeconds,
@@ -99,10 +103,16 @@ struct SettingsView: View {
                 secretUnlock = newValue
                 return
             }
+            let before = secretUnlock
             Task {
-                guard await gate.authorize("change when Stash asks for Touch ID", always: true) == .allowed
-                else { return }
-                secretUnlock = newValue
+                switch await gate.authorize("change when Stash asks for Touch ID", always: true) {
+                // Skip if the setting changed while the prompt was up (e.g. to something stricter).
+                case .allowed where secretUnlock == before:
+                    secretUnlock = newValue
+                    secretUnlockError = nil
+                case .allowed, .denied: break
+                case .unavailable(let message): secretUnlockError = message
+                }
             }
         }
     }
