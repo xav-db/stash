@@ -8,8 +8,11 @@ import Foundation
 ///   with mode `0600`, so a crash mid-write never leaves a truncated file.
 /// - A pin whose ``Pin/secretKind`` is non-nil is saved with its text in the vault and only its
 ///   id, label and protection in the file. Plain pins keep their text in the file.
-/// - `save` writes the vault first, then the file, then removes vault entries no pin uses, so
-///   a crash at any point leaves a file whose pins can all be read.
+/// - `save` writes the vault first, then the file, then removes the vault entries that the
+///   previous file referenced and the new one doesn't, so a crash at any point leaves a file
+///   whose pins can all be read. Entries the previous file didn't reference (e.g. from a file
+///   that was moved aside as corrupt) are never deleted: losing a secret is worse than keeping
+///   a stray Keychain item.
 /// - A missing file loads as an empty list. A corrupt file throws `DecodingError` (the caller
 ///   moves it aside). A vault that can't be read throws ``LoadError/vaultUnavailable(_:)``
 ///   instead, so the caller keeps the file and never saves over it.
@@ -93,6 +96,7 @@ public struct PinFile: Sendable {
 
     public func save(_ pins: [Pin]) throws {
         let secretIDs = Set(pins.filter { $0.secretKind != nil }.map(\.id))
+        let previouslyInVault = vaultIDsInFile()
         for pin in pins where secretIDs.contains(pin.id) {
             try vault.write(pin.text, for: pin.id)
         }
@@ -104,9 +108,16 @@ public struct PinFile: Sendable {
                     createdAt: pin.createdAt, protection: pin.protection)
             })
         // Best effort: an entry left behind here is removed by a later save.
-        for orphan in ((try? vault.ids()) ?? []).subtracting(secretIDs) {
+        for orphan in previouslyInVault.subtracting(secretIDs) {
             try? vault.delete(orphan)
         }
+    }
+
+    /// Ids whose text the current file keeps in the vault; empty if it is missing or unreadable.
+    private func vaultIDsInFile() -> Set<UUID> {
+        guard let data = try? Data(contentsOf: url), let stored = try? Self.decoder.decode([StoredPin].self, from: data)
+        else { return [] }
+        return Set(stored.filter { $0.textInKeychain == true }.map(\.id))
     }
 
     private func writeFile(_ stored: [StoredPin]) throws {

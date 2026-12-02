@@ -12,8 +12,6 @@ public protocol SecretVault: Sendable {
     func write(_ text: String, for id: UUID) throws
     /// Removes the entry for `id`; removing a missing entry is not an error.
     func delete(_ id: UUID) throws
-    /// Every id with an entry.
-    func ids() throws -> Set<UUID>
 }
 
 /// A ``SecretVault`` in the user's login Keychain: generic passwords under one service, one per
@@ -71,16 +69,5 @@ public struct KeychainVault: SecretVault {
     public func delete(_ id: UUID) throws {
         let status = SecItemDelete(query(id) as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else { throw Failure(status: status) }
-    }
-
-    public func ids() throws -> Set<UUID> {
-        var query = query()
-        query[kSecReturnAttributes as String] = true
-        query[kSecMatchLimit as String] = kSecMatchLimitAll
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status != errSecItemNotFound else { return [] }
-        guard status == errSecSuccess, let items = result as? [[String: Any]] else { throw Failure(status: status) }
-        return Set(items.compactMap { ($0[kSecAttrAccount as String] as? String).flatMap(UUID.init(uuidString:)) })
     }
 }

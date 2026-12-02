@@ -8,15 +8,13 @@ import Testing
 final class MemoryVault: SecretVault {
     struct Broken: Error {}
 
-    private let state = Mutex<(entries: [UUID: String], failReads: Bool, failWrites: Bool, failIDs: Bool)>(
-        ([:], false, false, false))
+    private let state = Mutex<(entries: [UUID: String], failReads: Bool, failWrites: Bool)>(([:], false, false))
 
     var entries: [UUID: String] { state.withLock { $0.entries } }
-    func set(failReads: Bool = false, failWrites: Bool = false, failIDs: Bool = false) {
+    func set(failReads: Bool = false, failWrites: Bool = false) {
         state.withLock {
             $0.failReads = failReads
             $0.failWrites = failWrites
-            $0.failIDs = failIDs
         }
     }
     func remove(_ id: UUID) { _ = state.withLock { $0.entries.removeValue(forKey: id) } }
@@ -34,12 +32,6 @@ final class MemoryVault: SecretVault {
         }
     }
     func delete(_ id: UUID) throws { _ = state.withLock { $0.entries.removeValue(forKey: id) } }
-    func ids() throws -> Set<UUID> {
-        try state.withLock {
-            guard !$0.failIDs else { throw Broken() }
-            return Set($0.entries.keys)
-        }
-    }
 }
 
 @Suite struct SecretPinStorageTests {
@@ -150,11 +142,23 @@ final class MemoryVault: SecretVault {
         #expect(try json() == before)
     }
 
-    @Test func vaultCleanupIsBestEffort() throws {
+    @Test func neverDeletesSecretsAnotherFileStillNeeds() throws {
         defer { cleanup() }
-        vault.set(failIDs: true)
-        try file.save([Pin(text: key, createdAt: now)])
-        #expect(vault.entries.count == 1)
+        // A file with a secret is moved aside as corrupt; Stash starts over and saves new pins.
+        let secret = Pin(text: key, createdAt: now)
+        try file.save([secret])
+        try FileManager.default.moveItem(at: file.url, to: directory.appending(path: "pins.corrupt.json"))
+        try file.save([Pin(text: "a", createdAt: now)])
+        // The moved-aside file's secret is still recoverable.
+        #expect(vault.entries == [secret.id: key])
+    }
+
+    @Test func entriesTheFileNeverReferencedAreLeftAlone() throws {
+        defer { cleanup() }
+        let stray = UUID()
+        try vault.write("left by a crash between vault and file", for: stray)
+        try file.save([Pin(text: "a", createdAt: now)])
+        #expect(vault.entries[stray] != nil)
     }
 
     @Test func anEntryWithNoTextIsCorrupt() throws {
@@ -187,17 +191,15 @@ final class MemoryVault: SecretVault {
             try? vault.delete(b)
         }
         #expect(try vault.read(a) == nil)
-        #expect(try vault.ids().isEmpty)
         try vault.write("first", for: a)
         try vault.write("second", for: a)  // replaces
         try vault.write("other ✓", for: b)
         #expect(try vault.read(a) == "second")
         #expect(try vault.read(b) == "other ✓")
-        #expect(try vault.ids() == [a, b])
         try vault.delete(a)
         try vault.delete(a)  // deleting a missing entry is fine
         #expect(try vault.read(a) == nil)
-        #expect(try vault.ids() == [b])
+        #expect(try vault.read(b) == "other ✓")
     }
 
     @Test func failureExplainsItself() {
