@@ -8,6 +8,7 @@ import { blue, font, glass, mono, Toast, Window } from "./ui";
 const orange = "#ff9f0a";
 const teal = "#2ac3b0";
 const gray = "#9aa3b5";
+const purple = "#bf5af2";
 const clamp = { extrapolateLeft: "clamp", extrapolateRight: "clamp" } as const;
 const clipHints: [string, string][] = [
   ["⏎", "paste"], ["⇧⏎", "copy"], ["⌘P", "pin"], ["⌘R", "name"], ["⌥⌘↑↓", "reorder"], ["⌘⌫", "delete"],
@@ -21,6 +22,8 @@ const brew: Row = { id: "brew", icon: "text", tint: gray, title: "brew install -
 const commit: Row = { id: "commit", icon: "text", tint: gray, title: "git commit -m \"glass picker\"", subtitle: "24 min ago" };
 const sql: Row = { id: "sql", icon: "text", tint: gray, title: "SELECT * FROM users WHERE plan = 'pro'", subtitle: "1 hr ago" };
 const thanks: Row = { id: "thanks", icon: "text", tint: gray, title: "Thanks — shipping today 🚀", subtitle: "yesterday" };
+// A copied API key: Stash recognises it and shows it masked, like the real app.
+const apiKey: Row = { id: "key", icon: "lock", tint: purple, title: "OpenAI key", subtitle: "••••••••3f9a · 8 min ago" };
 const sync: Row = { id: "sync", icon: "link", tint: blue, title: "zoom.us/j/88120451377", subtitle: "5 min ago" };
 
 const numbered = (rows: Row[]) => rows.map((r, i) => ({ ...r, accessory: i < 9 ? `⌘${i + 1}` : undefined }));
@@ -75,12 +78,12 @@ export const Clipboard: React.FC = () => {
   const onTop = frame >= f(18.4);
 
   const syncPin: Row = { ...sync, icon: "pin", tint: orange, title: named ? "Weekly sync" : sync.title, subtitle: named ? sync.title : "just now" };
-  const historyRows = [figma, brew, commit, sql, thanks];
+  const historyRows = [figma, brew, apiKey, commit, sql, thanks];
   const rows: Row[] =
     beat === 1 ? [review, ...historyRows]
     : beat === 2 ? (query.length > 0 ? [brew].filter((r) => r.title.includes(query)) : [review, ...historyRows])
-    : pinned ? (onTop ? [syncPin, review, figma, brew, commit, sql] : [review, syncPin, figma, brew, commit, sql])
-    : [review, figma, sync, brew, commit, sql];
+    : pinned ? (onTop ? [syncPin, review, figma, brew, apiKey, commit] : [review, syncPin, figma, brew, apiKey, commit])
+    : [review, figma, sync, brew, apiKey, commit];
 
   const selected =
     beat === 1 ? interpolate(frame, [f(6.8), f(7.0)], [0, 1], clamp)
@@ -98,7 +101,9 @@ export const Clipboard: React.FC = () => {
     beat === 1 ? (selected < 0.5
       ? <ClipDetail badge="Pinned" tint={orange} label="Design review" text="https://meet.example.com/design-review" meta="38 characters · 1 line" />
       : <ClipDetail badge="Link" tint={blue} text="https://figma.com/file/stash-ui" meta="31 characters · copied 2 min ago" />)
-    : beat === 2 ? <ClipDetail badge="Text" tint={gray} text="brew install --cask xav-db/tap/stash" meta="36 characters · copied 11 min ago" />
+    : beat === 2 ? (query.length > 0
+      ? <ClipDetail badge="Text" tint={gray} text="brew install --cask xav-db/tap/stash" meta="36 characters · copied 11 min ago" />
+      : <ClipDetail badge="Pinned" tint={orange} label="Design review" text="https://meet.example.com/design-review" meta="38 characters · 1 line" />)
     : <ClipDetail badge={pinned ? "Pinned" : "Link"} tint={pinned ? orange : blue} label={named ? "Weekly sync" : undefined} text="https://zoom.us/j/88120451377" meta={pinned ? "pinned · kept until you remove it" : "copied 5 min ago"} />;
 
   return (
@@ -271,7 +276,7 @@ export const Secure: React.FC = () => {
   const frame = useCurrentFrame();
   if (!between(frame, 33.8, 40.4)) return null;
   const points: [IconName, string, string][] = [
-    ["lock", "Never saved to history", "Passwords are flagged secret, so Stash and other clipboard managers skip them."],
+    ["lock", "Keys stay hidden", "API keys and passwords you copy show as dots. Pasting one asks for Touch ID."],
     ["link", "Kept off Universal Clipboard", "Secrets stay on this Mac, never your phone."],
     ["clock", "Cleared after 30 seconds", "Gone from the clipboard, even if you quit Stash."],
   ];
