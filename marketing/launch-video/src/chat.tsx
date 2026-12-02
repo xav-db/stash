@@ -1,5 +1,5 @@
 import React from "react";
-import { interpolate, useCurrentFrame } from "remotion";
+import { useCurrentFrame } from "remotion";
 import { f, rise, typed } from "./anim";
 import { blue, font, Window } from "./ui";
 
@@ -64,10 +64,4 @@ export const Chat: React.FC<{
       </div>
     </Window>
   );
-};
-
-/** Slow push-in on a window group for cinematic movement. */
-export const usePush = (from: number, to: number, amount = 0.04) => {
-  const frame = useCurrentFrame();
-  return interpolate(frame, [f(from), f(to)], [1, 1 + amount], { extrapolateLeft: "clamp", extrapolateRight: "clamp" });
 };

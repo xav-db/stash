@@ -159,7 +159,7 @@ export const Toast: React.FC<{ from: number; to: number; icon: string; title: st
   return (
     <div
       style={{
-        position: "absolute", right: 70, top: 56, width: 400, padding: "16px 18px", borderRadius: 22, display: "flex",
+        position: "absolute", right: 24, top: 50, width: 400, padding: "16px 18px", borderRadius: 22, display: "flex",
         gap: 14, alignItems: "center", opacity: o, transform: `translateY(${slide}px)`, fontFamily: font, color: "white", ...glass,
       }}
     >

@@ -1,7 +1,7 @@
 import React from "react";
 import { AbsoluteFill, Img, interpolate, random, staticFile, useCurrentFrame } from "remotion";
 import { between, f, rise, typing, visible } from "./anim";
-import { Chat, Message, usePush } from "./chat";
+import { Chat, Message } from "./chat";
 import { ClipDetail, IconName, Keycap, Row, StashPanel, SymbolTile } from "./pickers";
 import { blue, font, glass, mono, Toast, Window } from "./ui";
 
@@ -21,7 +21,7 @@ const brew: Row = { id: "brew", icon: "text", tint: gray, title: "brew install -
 const commit: Row = { id: "commit", icon: "text", tint: gray, title: "git commit -m \"glass picker\"", subtitle: "24 min ago" };
 const sql: Row = { id: "sql", icon: "text", tint: gray, title: "SELECT * FROM users WHERE plan = 'pro'", subtitle: "1 hr ago" };
 const thanks: Row = { id: "thanks", icon: "text", tint: gray, title: "Thanks — shipping today 🚀", subtitle: "yesterday" };
-const sync: Row = { id: "sync", icon: "link", tint: blue, title: "zoom.us/j/8812 0451 377", subtitle: "5 min ago" };
+const sync: Row = { id: "sync", icon: "link", tint: blue, title: "zoom.us/j/88120451377", subtitle: "5 min ago" };
 
 const numbered = (rows: Row[]) => rows.map((r, i) => ({ ...r, accessory: i < 9 ? `⌘${i + 1}` : undefined }));
 
@@ -57,12 +57,11 @@ const chatMessages: Message[] = [
   { from: "Sam", text: "figma.com/file/stash-ui", at: 8.4, me: true },
   { from: "Sam", text: "brew install --cask xav-db/tap/stash", at: 13.0, me: true },
   { from: "Leo", text: "and the weekly sync link? 🙏", at: 13.6 },
-  { from: "Sam", text: "zoom.us/j/8812 0451 377", at: 21.6, me: true },
+  { from: "Sam", text: "zoom.us/j/88120451377", at: 21.6, me: true },
 ];
 
 export const Clipboard: React.FC = () => {
   const frame = useCurrentFrame();
-  const push = usePush(3.8, 22, 0.05);
   if (!between(frame, 3.5, 22.4)) return null;
 
   // Beat 1 (5.7–7.8): history, ↓ to the Figma link, ⏎ paste.
@@ -100,10 +99,10 @@ export const Clipboard: React.FC = () => {
       ? <ClipDetail badge="Pinned" tint={orange} label="Design review" text="https://meet.example.com/design-review" meta="38 characters · 1 line" />
       : <ClipDetail badge="Link" tint={blue} text="https://figma.com/file/stash-ui" meta="31 characters · copied 2 min ago" />)
     : beat === 2 ? <ClipDetail badge="Text" tint={gray} text="brew install --cask xav-db/tap/stash" meta="36 characters · copied 11 min ago" />
-    : <ClipDetail badge={pinned ? "Pinned" : "Link"} tint={pinned ? orange : blue} label={named ? "Weekly sync" : undefined} text="https://zoom.us/j/8812 0451 377" meta={pinned ? "pinned · kept until you remove it" : "copied 5 min ago"} />;
+    : <ClipDetail badge={pinned ? "Pinned" : "Link"} tint={pinned ? orange : blue} label={named ? "Weekly sync" : undefined} text="https://zoom.us/j/88120451377" meta={pinned ? "pinned · kept until you remove it" : "copied 5 min ago"} />;
 
   return (
-    <AbsoluteFill style={{ opacity: rise(frame, 3.6, 0.6), transform: `scale(${push})` }}>
+    <AbsoluteFill style={{ opacity: rise(frame, 3.6, 0.6) }}>
       <Window x={1090} y={160} w={680} h={560} title="Notes — Launch checklist">
         <div style={{ padding: 30, fontSize: 20, lineHeight: 2 }}>
           <div style={{ fontSize: 28, fontWeight: 700, marginBottom: 6 }}>Launch checklist</div>
@@ -170,7 +169,6 @@ const OnePasswordDetail: React.FC<{
 
 export const SignIn: React.FC = () => {
   const frame = useCurrentFrame();
-  const push = usePush(22, 28.6, 0.04);
   if (!between(frame, 21.8, 28.8)) return null;
   const query = typing("github", frame);
   const stage = frame < f(25.0) ? "login" : frame < f(25.6) ? "filled" : frame < f(27.1) ? "code" : frame < f(27.6) ? "codeFilled" : "done";
@@ -183,7 +181,7 @@ export const SignIn: React.FC = () => {
     </div>
   );
   return (
-    <AbsoluteFill style={{ opacity: rise(frame, 22.0, 0.5), transform: `scale(${push})` }}>
+    <AbsoluteFill style={{ opacity: rise(frame, 22.0, 0.5) }}>
       <Window x={460} y={150} w={1000} h={820} title="github.com — Sign in" light>
         <div style={{ padding: "60px 220px", fontFamily: font }}>
           <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 10 }}>
@@ -232,7 +230,6 @@ const awsFields: typeof githubFields = [
 
 export const AnyField: React.FC = () => {
   const frame = useCurrentFrame();
-  const push = usePush(28.4, 34.2, 0.04);
   if (!between(frame, 28.2, 34.4)) return null;
   const inFields = frame >= f(30.4);
   const fieldSelected = interpolate(frame, [f(31.0), f(31.4)], [0, 2], clamp);
@@ -244,7 +241,7 @@ export const AnyField: React.FC = () => {
     [`AWS_SECRET_ACCESS_KEY=${pasted ? "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY" : ""}`, "#e8eaf0"],
   ];
   return (
-    <AbsoluteFill style={{ opacity: rise(frame, 28.4, 0.5), transform: `scale(${push})` }}>
+    <AbsoluteFill style={{ opacity: rise(frame, 28.4, 0.5) }}>
       <Window x={300} y={170} w={1320} h={720} title="api — .env">
         <div style={{ padding: "34px 40px", fontFamily: mono, fontSize: 26, lineHeight: 1.9 }}>
           {lines.map(([text, color], i) => (
