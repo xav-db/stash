@@ -150,9 +150,7 @@ final class ClipboardPickerModel: PickerModel {
 
 struct ClipboardPickerView: View {
     @Bindable var model: ClipboardPickerModel
-    @FocusState private var focus: Field?
-
-    private enum Field { case search, label }
+    @FocusState private var searchFocused: Bool
 
     var body: some View {
         PickerScaffold(hints: hints) {
@@ -166,27 +164,25 @@ struct ClipboardPickerView: View {
                 Color.clear
             }
         }
-        .onChange(of: model.focusRequest) { focus = .search }
-        .onChange(of: model.mode) { _, mode in
-            if case .renaming = mode { focus = .label } else { focus = .search }
-        }
-        .onAppear { focus = .search }
+        .onChange(of: model.focusRequest) { searchFocused = true }
+        .onAppear { searchFocused = true }
     }
 
+    /// One text field for both searching and naming a pin. Swapping in a second field would
+    /// drop keyboard focus (the new field doesn't exist yet when focus is requested), so while
+    /// renaming the same field just edits the pin's name instead of the query.
     @ViewBuilder private var searchField: some View {
-        if case .renaming = model.mode {
-            Image(systemName: "pin.fill").foregroundStyle(.orange)
-            TextField("Name this pin (leave blank to clear)", text: labelDraft)
-                .textFieldStyle(.plain)
-                .focused($focus, equals: .label)
-        } else {
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            TextField("Search clipboard", text: $model.query)
-                .textFieldStyle(.plain)
-                .focused($focus, equals: .search)
-            if model.clipboard.isPaused {
-                Badge(text: "Paused", symbol: "pause.fill", tint: .orange)
-            }
+        let isRenaming = if case .renaming = model.mode { true } else { false }
+        Image(systemName: isRenaming ? "pin.fill" : "magnifyingglass")
+            .foregroundStyle(isRenaming ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+        TextField(
+            isRenaming ? "Name this pin (leave blank to clear)" : "Search clipboard",
+            text: isRenaming ? labelDraft : $model.query
+        )
+        .textFieldStyle(.plain)
+        .focused($searchFocused)
+        if model.clipboard.isPaused && !isRenaming {
+            Badge(text: "Paused", symbol: "pause.fill", tint: .orange)
         }
     }
 
