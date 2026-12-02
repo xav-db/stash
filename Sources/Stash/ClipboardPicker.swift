@@ -308,7 +308,7 @@ private struct EntryPresentation {
         if let kind = entry.secretKind {
             url = nil
             symbol = "lock.fill"
-            let masked = SecretKind.maskedPreview(of: entry.text)
+            let masked = kind.maskedPreview(of: entry.text)
             switch entry {
             case .pin(let pin):
                 tint = .orange
@@ -420,7 +420,7 @@ private struct SecretDetail: View {
             if case .pin(let pin) = entry, let label = pin.label {
                 Text(label).font(.system(size: 18, weight: .semibold))
             }
-            Text(SecretKind.maskedPreview(of: entry.text))
+            Text(kind.maskedPreview(of: entry.text))
                 .font(.system(size: 15, design: .monospaced))
                 .foregroundStyle(.secondary)
             Spacer()
